@@ -17,6 +17,7 @@ import java.util.UUID;
 public class SkKeyFilter extends OncePerRequestFilter {
     public static final String PRINCIPAL = "gateway.principal";
     public static final String REQUEST_ID = "gateway.requestId";
+    public static final String STARTED = "gateway.started";
     private final TokenAuthService authentication;
     private final OpenAiErrors errors;
 
@@ -34,6 +35,7 @@ public class SkKeyFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
         String requestId = UUID.randomUUID().toString().replace("-", "");
+        request.setAttribute(STARTED, System.nanoTime());
         request.setAttribute(REQUEST_ID, requestId);
         response.setHeader("X-Request-Id", requestId);
         try {

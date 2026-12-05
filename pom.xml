@@ -15,8 +15,8 @@
     <name>llm-gateway</name>
     <description>企业内部统一模型网关，按里程碑逐步实现。</description>
     <modules>
-        <module>gateway</module>
         <module>mock-upstream</module>
+        <module>gateway</module>
     </modules>
     <properties>
         <java.version>21</java.version>

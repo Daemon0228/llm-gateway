@@ -6,6 +6,9 @@ spring:
   threads:
     virtual:
       enabled: true
+  mvc:
+    async:
+      request-timeout: 35s
   datasource:
     url: ${DB_URL:jdbc:mysql://localhost:13306/llm_gateway?serverTimezone=UTC&allowPublicKeyRetrieval=true&useSSL=false}
     username: ${DB_USERNAME:gateway}

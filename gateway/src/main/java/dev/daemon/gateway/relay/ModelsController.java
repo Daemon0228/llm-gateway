@@ -17,6 +17,7 @@ public class ModelsController {
 
     @GetMapping("/v1/models")
     Map<String, Object> models(@RequestAttribute(SkKeyFilter.PRINCIPAL) TokenPrincipal principal) {
+        // 能力表不保存模型创建时间，兼容字段用 0 表示未知。
         var models = channels.availableModels(principal.groupName()).stream().filter(principal::allows)
                 .map(model -> Map.of("id", model, "object", "model", "created", 0L, "owned_by", "gateway"))
                 .toList();
