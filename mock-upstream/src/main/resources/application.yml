@@ -10,6 +10,9 @@ server:
   port: ${SERVER_PORT:8081}
   shutdown: graceful
 management:
+  endpoint:
+    health:
+      show-details: always
   endpoints:
     web:
       exposure:
@@ -18,3 +21,5 @@ mock:
   delay-ms: ${MOCK_DELAY_MS:200}
   error-rate: ${MOCK_ERROR_RATE:0}
   stream-interval-ms: ${MOCK_STREAM_INTERVAL_MS:20}
+  stream-chunks: ${MOCK_STREAM_CHUNKS:5}
+  omit-usage: ${MOCK_OMIT_USAGE:false}
