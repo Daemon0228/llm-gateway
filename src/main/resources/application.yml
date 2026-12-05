@@ -1,0 +1,52 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: llm-gateway-java
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.data.redis.RedisRepositoriesAutoConfiguration
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:h2:mem:llmgateway;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1}
+    username: ${SPRING_DATASOURCE_USERNAME:sa}
+    password: ${SPRING_DATASOURCE_PASSWORD:}
+    driver-class-name: ${SPRING_DATASOURCE_DRIVER_CLASS_NAME:org.h2.Driver}
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:schema.sql
+  data:
+    redis:
+      host: ${SPRING_DATA_REDIS_HOST:localhost}
+      port: ${SPRING_DATA_REDIS_PORT:6379}
+      timeout: 500ms
+
+management:
+  health:
+    redis:
+      enabled: false
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+gateway:
+  ratelimit:
+    backend: ${GATEWAY_RATELIMIT_BACKEND:memory}
+    redis-fallback: ${GATEWAY_RATELIMIT_REDIS_FALLBACK:FAIL_OPEN}
+    window-ms: 60000
+  circuit-breaker:
+    failure-threshold: 3
+    open-duration-ms: 30000
+    half-open-probes: 1
+  billing:
+    reservation-timeout-sec: 300
+    sweep-interval-ms: 60000
+  logging:
+    queue-capacity: 4096
+    batch-size: 100
+    flush-interval-ms: 500
+  upstream:
+    connect-timeout-ms: 3000
+    request-timeout-ms: 30000
