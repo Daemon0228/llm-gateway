@@ -2,44 +2,65 @@ services:
   mysql:
     image: mysql:8.0
     environment:
-      MYSQL_ROOT_PASSWORD: root
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env}
       MYSQL_DATABASE: llm_gateway
+      MYSQL_USER: gateway
+      MYSQL_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
     ports:
-      - "3306:3306"
+      - "127.0.0.1:${MYSQL_PORT:-13306}:3306"
     volumes:
-      - ./deploy/mysql/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
+      - mysql-data:/var/lib/mysql
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-proot"]
+      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_ROOT_PASSWORD mysqladmin ping -h 127.0.0.1 -u root --silent"]
       interval: 5s
-      timeout: 5s
-      retries: 10
+      timeout: 3s
+      retries: 30
 
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "127.0.0.1:${REDIS_PORT:-16379}:6379"
+    volumes:
+      - redis-data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
-      retries: 10
+      retries: 20
 
   gateway:
-    build: .
-    ports:
-      - "8080:8080"
+    image: llm-gateway:local
+    build:
+      context: .
+      args:
+        MODULE: gateway
     environment:
-      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/llm_gateway?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
-      SPRING_DATASOURCE_USERNAME: root
-      SPRING_DATASOURCE_PASSWORD: root
-      SPRING_DATASOURCE_DRIVER_CLASS_NAME: com.mysql.cj.jdbc.Driver
-      SPRING_SQL_INIT_MODE: never
-      SPRING_DATA_REDIS_HOST: redis
-      SPRING_DATA_REDIS_PORT: "6379"
-      GATEWAY_RATELIMIT_BACKEND: redis
-      GATEWAY_RATELIMIT_REDIS_FALLBACK: FAIL_OPEN
+      DB_URL: jdbc:mysql://mysql:3306/llm_gateway?serverTimezone=UTC&allowPublicKeyRetrieval=true&useSSL=false
+      DB_USERNAME: gateway
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+    ports:
+      - "127.0.0.1:${GATEWAY_PORT:-18080}:8080"
     depends_on:
       mysql:
         condition: service_healthy
       redis:
         condition: service_healthy
+
+  mock-upstream:
+    image: llm-gateway-mock:local
+    build:
+      context: .
+      args:
+        MODULE: mock-upstream
+    environment:
+      MOCK_DELAY_MS: ${MOCK_DELAY_MS:-200}
+      MOCK_ERROR_RATE: ${MOCK_ERROR_RATE:-0}
+      MOCK_STREAM_INTERVAL_MS: ${MOCK_STREAM_INTERVAL_MS:-20}
+    ports:
+      - "127.0.0.1:${MOCK_PORT:-18081}:8081"
+
+volumes:
+  mysql-data:
+  redis-data:

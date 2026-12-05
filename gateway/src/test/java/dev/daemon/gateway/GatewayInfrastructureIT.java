@@ -11,7 +11,7 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
-import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -68,9 +68,9 @@ class GatewayInfrastructureIT {
     @LocalServerPort int port;
 
     @AfterAll
-    static void closeApplicationBeforeContainers(@Autowired ConfigurableApplicationContext application) {
+    static void closeRedisBeforeContainers(@Autowired LettuceConnectionFactory connectionFactory) {
         // 先关闭连接池，避免容器退出后 Lettuce 仍尝试重连。
-        application.close();
+        connectionFactory.stop();
     }
 
     @Test
