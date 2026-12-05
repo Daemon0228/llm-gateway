@@ -1,0 +1,20 @@
+spring:
+  application:
+    name: mock-upstream
+  main:
+    keep-alive: true
+  threads:
+    virtual:
+      enabled: true
+server:
+  port: ${SERVER_PORT:8081}
+  shutdown: graceful
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+mock:
+  delay-ms: ${MOCK_DELAY_MS:200}
+  error-rate: ${MOCK_ERROR_RATE:0}
+  stream-interval-ms: ${MOCK_STREAM_INTERVAL_MS:20}

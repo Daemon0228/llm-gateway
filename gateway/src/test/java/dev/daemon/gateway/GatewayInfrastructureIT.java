@@ -1,0 +1,153 @@
+package dev.daemon.gateway;
+
+import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.session.SqlSessionFactory;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.web.servlet.function.RouterFunction;
+import org.springframework.web.servlet.function.ServerResponse;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.MySQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.utility.DockerImageName;
+
+import javax.sql.DataSource;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.springframework.web.servlet.function.RequestPredicates.GET;
+import static org.springframework.web.servlet.function.RouterFunctions.route;
+
+@Testcontainers
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@Import(GatewayInfrastructureIT.ProbeConfiguration.class)
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
+class GatewayInfrastructureIT {
+
+    @Container
+    static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.0")
+            .withDatabaseName("llm_gateway");
+
+    @Container
+    static final GenericContainer<?> REDIS = new GenericContainer<>(DockerImageName.parse("redis:7-alpine"))
+            .withExposedPorts(6379);
+
+    @DynamicPropertySource
+    static void configureDependencies(DynamicPropertyRegistry properties) {
+        properties.add("spring.datasource.url", MYSQL::getJdbcUrl);
+        properties.add("spring.datasource.username", MYSQL::getUsername);
+        properties.add("spring.datasource.password", MYSQL::getPassword);
+        properties.add("spring.data.redis.host", REDIS::getHost);
+        properties.add("spring.data.redis.port", () -> REDIS.getMappedPort(6379));
+    }
+
+    @Autowired DataSource dataSource;
+    @Autowired Flyway flyway;
+    @Autowired SqlSessionFactory sqlSessionFactory;
+    @Autowired StringRedisTemplate redis;
+    @LocalServerPort int port;
+
+    @AfterAll
+    static void closeApplicationBeforeContainers(@Autowired ConfigurableApplicationContext application) {
+        // 先关闭连接池，避免容器退出后 Lettuce 仍尝试重连。
+        application.close();
+    }
+
+    @Test
+    void migratesExactlyTheFirstStageDesignTablesOnMySql8() throws Exception {
+        assertEquals("1", flyway.info().current().getVersion().getVersion());
+        Set<String> tables = new HashSet<>();
+        try (var connection = dataSource.getConnection();
+             var statement = connection.prepareStatement(
+                     "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE()");
+             var result = statement.executeQuery()) {
+            assertTrue(connection.getMetaData().getDatabaseProductVersion().startsWith("8.0."));
+            while (result.next()) {
+                tables.add(result.getString(1));
+            }
+        }
+        assertEquals(Set.of("departments", "users", "quota_accounts", "tokens", "channels", "abilities",
+                "model_prices", "billing_records", "request_logs", "quota_ledger", "reconcile_diffs",
+                "flyway_schema_history"), tables);
+        flyway.validate();
+    }
+
+    @Test
+    void doesNotReapplyAnAppliedMigration() {
+        assertEquals(0, flyway.migrate().migrationsExecuted);
+        assertEquals(1, flyway.info().applied().length);
+    }
+
+    @Test
+    void executesMyBatisQueriesOnRealMySql() {
+        sqlSessionFactory.getConfiguration().addMapper(DatabaseProbeMapper.class);
+        try (var session = sqlSessionFactory.openSession()) {
+            assertTrue(session.getMapper(DatabaseProbeMapper.class).version().startsWith("8.0."));
+        }
+    }
+
+    @Test
+    void readsAndWritesRealRedis7() {
+        String key = "m0:probe:" + UUID.randomUUID();
+        try {
+            redis.opsForValue().set(key, "ready", Duration.ofSeconds(30));
+            assertEquals("ready", redis.opsForValue().get(key));
+            try (var connection = redis.getConnectionFactory().getConnection()) {
+                assertTrue(connection.serverCommands().info("server").getProperty("redis_version").startsWith("7."));
+            }
+        } finally {
+            redis.delete(key);
+        }
+    }
+
+    @Test
+    void servesHealthyHttpRequestsOnVirtualThreads() throws Exception {
+        try (var client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build()) {
+            var health = get(client, "/actuator/health");
+            assertEquals(200, health.statusCode());
+            assertTrue(health.body().contains("UP"));
+            var probe = get(client, "/__test/virtual-thread");
+            assertEquals(200, probe.statusCode());
+            assertEquals("true", probe.body());
+        }
+    }
+
+    private HttpResponse<String> get(HttpClient client, String path) throws Exception {
+        return client.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+                .timeout(Duration.ofSeconds(10)).GET().build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    interface DatabaseProbeMapper {
+        @Select("SELECT VERSION()")
+        String version();
+    }
+
+    @TestConfiguration(proxyBeanMethods = false)
+    static class ProbeConfiguration {
+        @Bean
+        RouterFunction<ServerResponse> virtualThreadProbe() {
+            return route(GET("/__test/virtual-thread"), request ->
+                    ServerResponse.ok().body(Boolean.toString(Thread.currentThread().isVirtual())));
+        }
+    }
+}
