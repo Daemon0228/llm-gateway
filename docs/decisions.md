@@ -1,43 +1,47 @@
-# Architecture Decision Records (`docs/decisions.md`)
+# 设计决策
 
-This document records the core engineering trade-offs behind **llm-gateway-java** (inspired by New-API / One-API).
+依据设计文档 v0.4 修订原有 7 条 ADR。下文明确区分已落地的脚手架与后续里程碑的设计约束；没有实测的性能和并发效果不作结论。
 
----
+## ADR-01：用整数微元表示金额
 
-## ADR-01: Integer Micro-USD Accounting (`BIGINT`) Instead of `DOUBLE` / `DECIMAL`
+保留整数表示，单位统一为人民币微元，1 元 = 1,000,000 微元。Java 使用 long，MySQL 使用 BIGINT。Flyway 已按定稿结构建表；计价计算与舍入测试在 M2 完成。
 
-- **Decision**: Represent all balances, frozen amounts, and per-token costs as integer `BIGINT` micro-USD (`1 USD = 1_000_000` units) using ceiling division.
-- **Why**: Floating-point arithmetic (`double`) accumulates rounding drift across millions of small token bills (`$0.000014`). Integer arithmetic guarantees exact conservation: `initial_balance == remaining_balance + SUM(cost_quota)` under 50-thread concurrency.
+## ADR-02：条件更新预扣，两个短事务
 
-## ADR-02: TCC Pre-Deduct + Optimistic Locking Instead of Pessimistic `SELECT ... FOR UPDATE`
+替换原来的 version 重试方案。M2 将在一个短事务内按 account_id 升序预扣全部账户并写账单、流水，调用上游前提交；另开短事务结算。结算先通过账单 PENDING 状态的条件更新竞争处理权。管理员调整额度仍使用 version。原始实现的并发行为尚未在 M0 复现，不预先宣称会出现多少冲突。
 
-- **Decision**: Use a 3-phase **Try (`reserve`) → Confirm (`settle`) / Cancel (`refund`)** workflow with `version`-guarded conditional `UPDATE` (`WHERE id = ? AND version = ? AND quota_balance >= ?`) and bounded retries.
-- **Why**:
-  1. Billing after an LLM response completes risks negative balances when 20 concurrent requests arrive simultaneously against a `$0.10` balance.
-  2. Holding a MySQL pessimistic row lock (`FOR UPDATE`) across an entire 10–30 second LLM HTTP/SSE call starves connection pools and serializes all requests for the same tenant.
-  3. TCC keeps database transactions sub-millisecond: move `estimated_quota` to `frozen_quota` before the HTTP call, release & settle the exact difference afterwards, and enforce idempotency via `WHERE status = 'RESERVED'`.
+实际花费超过预扣时，照实扣除，允许可用额度暂时为负；冻结额度不允许为负。否则把扣费截断到零会隐去真实花费，账和上游 usage 无法对应。业务实现与测试属于 M2。
 
-## ADR-03: Explicit `unlimited_quota` Guard Before Balance Checks (One-API Issue #898)
+## ADR-03：按 v0.4 的三级账户取代原无限额度标志
 
-- **Decision**: Check `user.unlimitedQuota()` *before* comparing `quotaBalance < reserveAmount`.
-- **Why**: Reproduces and prevents the classic One-API #898 bug where a user marked unlimited still had `quota_balance = 0` and was wrongly rejected with `insufficient_quota`.
+原 ADR 讨论的 unlimited_quota 不属于定稿表结构，不带入新工程。部门与个人预算是各自独立的上限；Key 的 account_id 为 NULL 时只省略 Key 一级限制，不绕过部门和个人预算。M0 仅建立定稿表，业务校验在 M2 落地。
 
-## ADR-04: Atomic Redis Lua Dual-ZSET Sliding Window + Configurable Failure Policy (One-API Issue #761)
+## ADR-04：Redis Lua 同时判断 RPM 与 TPM
 
-- **Decision**: Enforce RPM and TPM atomically in a single Redis Lua script (`lua/sliding_window_dual.lua`) rather than separate `INCR`/`ZADD` round-trips, and handle `DataAccessException` via `gateway.ratelimit.redis-fallback` (`FAIL_OPEN` or `FAIL_CLOSED`).
-- **Why**: Checking RPM first and TPM second in separate commands leaks half-recorded entries when TPM rejects, and introduces TOCTOU race conditions. Catching Redis timeouts prevents unhandled `500` outages (One-API #761) while letting operators choose availability (`FAIL_OPEN`) vs strict protection (`FAIL_CLOSED`).
+保留双维度原子检查的方向，M4 逐行复核原 Lua 后迁移。默认使用真实 Redis；Redis 不可用时限流放行并告警。M0 只验证 Redis 连接与读写，没有实现或声称验证限流。
 
-## ADR-05: Priority-Tiered Weighted Routing with 3-State Circuit Breaker
+## ADR-05：优先级内加权路由与三态熔断
 
-- **Decision**: Group healthy channels by descending `priority`, apply weighted random selection within the highest healthy tier, and protect each channel with a `CLOSED -> OPEN -> HALF_OPEN -> CLOSED` circuit breaker.
-- **Why**: Strict priority lets primary accounts absorb normal traffic while automatically failing over to backup tiers only when primaries trip open; weighted random spreads load evenly across peer keys without needing distributed coordination.
+保留该方案，M5 复核半开试探和并发状态转换。第一阶段先使用单实例内存熔断状态，避免为渠道状态额外引入同步协议与 Redis 依赖。多实例各自发现故障会增加探测次数，后续以实测决定是否共享；当前尚无权重或故障切换测试结果。
 
-## ADR-06: Exactly-Once SSE Stream Settlement + Stale Reservation Sweeper
+## ADR-06：结算以数据库幂等为准
 
-- **Decision**: Guard stream settlement (`settle` on completion/usage, partial `settle` on mid-stream abort after chunks, `refund` on zero-chunk failure) with an `AtomicBoolean settled` flag across `SseEmitter` completion, `onTimeout`, and `onError`; pair with a `@Scheduled` `ReservationSweeper` that refunds `RESERVED` rows older than `reservation-timeout-sec`.
-- **Why**: Prevents double-billing or permanent `frozen_quota` leaks when clients disconnect mid-stream or a gateway pod crashes mid-flight.
+原子标志只限制同一进程中的重复回调，不能代替账单状态条件更新和流水唯一键。M1 先验证流式连接关闭；M2 增加结算和补偿任务，补偿与正常结算竞争同一个数据库状态。退款策略到 M2 按设计文档要求明确并记录，M0 不提前实现。
 
-## ADR-07: Non-Blocking Batch Call Logging + Keyset Cursor Pagination
+## ADR-07：日志分阶段实现，游标包含时间和 ID
 
-- **Decision**: Buffer `call_logs` in a bounded `LinkedBlockingQueue` drained by a daemon worker via `JdbcTemplate.batchUpdate`, and paginate `/admin/logs` with `(created_at, id)` keyset cursors instead of `OFFSET`.
-- **Why**: Decouples MySQL insert latency from LLM P99 latency (applying backpressure via `droppedCount` rather than OOMing the JVM), and keeps page 10,000 query time `O(log N)` using the `(user_id, created_at, id)` composite index.
+M1 同步写日志，M7 实现 `(created_at, id)` 游标查询，M8 才改为有界队列异步批量写。账单、流水始终留在同步事务内。日志只使用定稿的 request_logs 表；旧 call_logs 表不进入运行工程。暂不作无依据的性能结论。
+
+## ADR-08：原始提交保留基线，按里程碑迁移
+
+首个提交 caea0f5 保存原始代码。M0 只启用新的 gateway、mock-upstream 模块，旧业务源码不参与编译，也不暴露旧的未鉴权管理接口。后续逐模块读取原实现，避免为了保留旧功能同时维持两套不兼容的表结构。没有把旧功能或旧测试数量计为新工程的完成量。
+
+## ADR-09：Spring MVC 与虚拟线程
+
+选择 Java 21 + MVC，沿用易读的阻塞式写法，由 Spring Boot 开启虚拟线程。M0 使用真实 HTTP 请求在测试专用路由中检查 Thread.isVirtual()，该路由不打包到生产应用。上游调用和连接关闭在 M1 实现；虚拟线程不会取消数据库连接池的容量限制，HikariCP 设为最多 20 个连接。
+
+## ADR-10：Flyway 作为唯一建表入口
+
+V1 迁移直接提取自 v0.4 第 3 节的第一阶段 SQL，未修改字段、索引和约束。Flyway 自己维护的 schema_history 是框架元数据；不添加业务表。关闭 Spring SQL 初始化，不在 MySQL 镜像初始化目录放建表 SQL。MyBatis 使用 STATEMENT 本地缓存，避免后续同一会话读取旧的账户快照；数据库隔离级别本身仍需在 M2 验证。
+
+依赖选择使用 Spring Boot 3.5.16、MyBatis starter 3.0.5。3.0 系列对 Boot 3.2–3.5 的兼容范围见 [MyBatis 官方文档](https://mybatis.org/spring-boot-starter/mybatis-spring-boot-autoconfigure/)。虚拟线程配置参见 [Spring Boot 官方文档](https://docs.spring.io/spring-boot/3.5/reference/features/spring-application.html)。

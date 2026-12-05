@@ -1,84 +1,79 @@
-# 代码学习路线 & Java/MySQL/Redis 面试精讲手册
+# 学习问题清单（自行作答）
 
-> 这份手册专门为你读懂 `llm-gateway-java` 的每一层设计，并把代码里的并发、事务、SQL 与 Redis 知识点转化成一线大厂（字节 / 美团 / 阿里 / 腾讯）一面能直接答穿的高分回答。
+每做完一个模块，先不看代码，把对应的题口头讲一遍。讲不出来的题，说明这个模块还没吃透。
 
----
+**计费 / MySQL**
+1. 预扣为什么用条件 UPDATE，不用 `SELECT ... FOR UPDATE`？两种做法各自的加锁范围和持锁时间有什么区别？
+2. `UPDATE ... WHERE quota >= x` 在 InnoDB 里加的是什么锁？`id` 是主键时，会不会锁住间隙？
+3. 预扣和写账单在同一个事务里。账单 INSERT 失败时会怎样？如果事务隔离级别是 RC 而不是 RR，结果会不会不同？
+4. 结算为什么是幂等的？同一个 request_id 被结算两次会怎样？
+5. 进程在预扣之后、结算之前崩溃了，钱去了哪里？补偿任务多久跑一次，按什么规则退款？
+6. 乐观锁和条件 UPDATE 的区别是什么？乐观锁在什么场景下必须用？冲突率很高时怎么办？
+7. 金额为什么不用 DECIMAL 或 float？
+8. 日志表到了一亿行，"查某用户最近 7 天的日志"怎么保证快？深分页（OFFSET 很大）为什么慢？游标分页怎么解决？
+9. `idx_user_time (user_id, created_at, id)` 这个索引，`WHERE created_at > ?` 能不能用上？为什么？（最左前缀）
+10. 给一亿行的表加一列、加一个索引，怎么做才不锁表？（Online DDL、gh-ost 或 pt-osc）
 
-## 一、推荐代码精读顺序（由浅入深，约 2 小时吃透全仓）
+**限流 / Redis**
+11. 滑动窗口、固定窗口、令牌桶、漏桶有什么区别？你为什么选滑动窗口？
+12. Lua 脚本为什么能保证原子性？脚本执行时间很长会有什么问题？
+13. ZSET 做滑动窗口的内存开销是多少？一个令牌 RPM 是 10 万时还能用吗？要换成什么方案？
+14. TPM 在请求时还不知道实际 Token 数，你是怎么处理的？会造成哪种偏差？
+15. Redis 挂了以后，限流和鉴权缓存分别怎么处理？为什么限流选择放行（fail-open）？
+16. 鉴权缓存在令牌被禁用后多久失效？想做到立即失效怎么办？缓存穿透（用不存在的 Key 刷接口）怎么防？
 
-1. **数据结构先行**：先看 [`schema.sql`](../src/main/resources/schema.sql) 和 [`001_init.sql`](../deploy/mysql/001_init.sql)，搞清楚 5 张表的主键、唯一索引、联合索引（特别是 `users.version`、`users.frozen_quota`、`call_logs(user_id, created_at, id)`）。
-2. **计价与精度**：读 [`PricingEngine.java`](../src/main/java/dev/daemon/gateway/pricing/PricingEngine.java) —— 理解为什么用 `long` 微美元避免精度漂移，以及分段计价（>32k）和 Prompt Cache 命中折扣。
-3. **核心并发防线（重中之重）**：
-   - 读 [`QuotaRepository.java`](../src/main/java/dev/daemon/gateway/billing/QuotaRepository.java) 和 [`QuotaService.java`](../src/main/java/dev/daemon/gateway/billing/QuotaService.java) —— 看懂 TCC 三阶段（预扣 `reserve` → 结算 `settle` → 退款 `refund`）、`WHERE version = ?` 乐观锁 CAS 重试、幂等状态迁移 `WHERE status = 'RESERVED'`，以及 `ReservationSweeper` 兜底回收。
-4. **双维限流与 Lua 原子性**：
-   - 先看内存版 [`InMemorySlidingWindowRateLimiter.java`](../src/main/java/dev/daemon/gateway/ratelimit/InMemorySlidingWindowRateLimiter.java) 理解滑动窗口计算 `Retry-After`；
-   - 再看 [`sliding_window_dual.lua`](../src/main/resources/lua/sliding_window_dual.lua) 和 [`RedisSlidingWindowRateLimiter.java`](../src/main/java/dev/daemon/gateway/ratelimit/RedisSlidingWindowRateLimiter.java) —— 理解为什么 RPM + TPM 必须放进同一个 Lua 脚本原子执行，以及 Redis 超时降级策略。
-5. **三态熔断与加权容灾**：
-   - 读 [`CircuitBreaker.java`](../src/main/java/dev/daemon/gateway/routing/CircuitBreaker.java) 和 [`ChannelRouter.java`](../src/main/java/dev/daemon/gateway/routing/ChannelRouter.java)。
-6. **异步日志与游标分页**：
-   - 读 [`AsyncCallLogService.java`](../src/main/java/dev/daemon/gateway/logging/AsyncCallLogService.java) 和 [`CallLogRepository.java`](../src/main/java/dev/daemon/gateway/logging/CallLogRepository.java)。
-7. **请求总编排 & SSE 流式计费**：
-   - 最后看 [`GatewayOrchestratorService.java`](../src/main/java/dev/daemon/gateway/service/GatewayOrchestratorService.java)，把上面 6 个模块串联起来，重点看 `SseEmitter` 的 `AtomicBoolean settled` 防重入结算。
-8. **对着测试验证理解**：跑通 `mvn test`，重点读 [`QuotaServiceConcurrencyTest.java`](../src/test/java/dev/daemon/gateway/QuotaServiceConcurrencyTest.java)（50 线程压测）和 [`GatewayEndToEndTest.java`](../src/test/java/dev/daemon/gateway/GatewayEndToEndTest.java)。
+**路由 / 熔断 / 流式**
+17. 加权随机怎么实现？权重是 [5, 3, 2] 时，怎么验证分布是对的？
+18. 熔断器的三种状态是怎么转换的？阈值、窗口大小、冷却时间怎么定？多实例部署时状态怎么共享？
+19. 哪些错误重试、哪些不重试？流式响应为什么开始写之后就不能重试？
+20. SSE 和 WebSocket 有什么区别？为什么 OpenAI 用 SSE？nginx 不关缓冲会出现什么现象？
+21. 客户端中途断开时，你怎么发现？上游连接会不会泄漏？这次请求怎么计费？
+22. HttpClient 的连接和超时怎么设？上游很慢时，网关的线程、数据库连接池（HikariCP）会不会被占满？超时分哪几种，分别怎么设？
 
----
+**Java / 工程**
+23. 为什么用虚拟线程而不是 WebFlux？虚拟线程的原理是什么？什么情况下会被"钉住"？
+24. 虚拟线程很便宜，那 HikariCP 连接池还要不要限制大小？一万个虚拟线程同时抢 20 个数据库连接会怎样？
+25. 日志用阻塞队列异步写，进程被 kill 时会丢多少条？优雅停机能保证什么、保证不了什么？账单为什么不能这么写？
+26. 压测时网关自身增加的延迟主要花在哪里？你是怎么定位的？
+27. 要扩到 10 个实例，哪些状态需要外置？（熔断器、渠道缓存、限流已经在 Redis 里了）
+28. 和 new-api 比，你的实现缺了什么？new-api 用 Go 写，Go 的 goroutine 和 Java 虚拟线程有什么异同？
 
-## 二、大厂面试高频深挖 Q&A（直接对应本仓库代码）
+**设计开放题**
+29. 渠道价格不同，怎么做"在满足延迟要求的前提下选最便宜的渠道"？
+30. 怎么支持 Prompt Cache 的计费？缓存命中的输入 Token 怎么从 usage 里拿到，怎么按另一个价格计费？
 
-### Q1：为什么不用请求结束后再扣费，非要做 TCC（预扣冻结 + 结算多退少补）？
-- **后扣费的致命漏洞**：假设用户余额只剩 `$0.01`，同时并发发来 20 个高成本请求；因为 LLM 推理耗时 5–15 秒，20 个请求在进入上游前查余额都够，全放行后集中扣费就会把余额扣成严重负数（超扣逃费）。
-- **为什么不用 MySQL 悲观锁 `SELECT ... FOR UPDATE` 锁完整次请求**：如果一个请求耗时 10 秒，行锁和数据库连接就会被占满 10 秒，同账号并发直接排队雪崩甚至打死连接池。
-- **本仓库做法（TCC + 乐观锁）**：请求进上游前通过 1 毫秒内的本地事务把预估最大费用从 `quota_balance` 转入 `frozen_quota`；上游返回后通过 `settle(requestId, actualCost)` 退还差额；全链路数据库锁持有时间从“秒级”降到“毫秒级”。
+**Java 八股（简历写了 Java，这组一定会被问，要和项目一起准备）**
+31. `@Transactional` 在哪些情况下会失效？（同类内部调用、非 public 方法、异常被吞掉、受检异常默认不回滚）你的预扣和结算各在哪个事务里？
+32. Spring 事务的传播行为有哪些？补偿任务里逐条处理时，一条失败要不要影响其他条？用哪种传播行为？
+33. Spring Bean 的生命周期是什么？三级缓存解决什么问题？
+34. JVM 内存区域怎么划分？G1 和 ZGC 有什么区别？压测时怎么看 GC 有没有影响 P99？
+35. `ConcurrentHashMap` 在 JDK 8 之后怎么实现？熔断器的状态如果放在 Map 里，怎么保证并发更新正确？
+36. 线程池的核心参数和拒绝策略有哪些？用了虚拟线程以后，哪些地方还需要线程池？
+37. `synchronized` 和 `ReentrantLock` 有什么区别？AQS 的原理是什么？
+38. MyBatis 里 `#{}` 和 `${}` 有什么区别？批量插入怎么写最快？一级缓存和二级缓存会不会让你读到旧的额度？
 
-### Q2：乐观锁在高并发下大量冲突失败怎么办？为什么你的 `QuotaService` 设了重试？
-- `tryReserveUserQuota` 使用 `WHERE id = ? AND version = ? AND quota_balance >= ?`。如果返回影响行数为 `0`，先区分原因：余额真不足直接抛 `402`，版本号撞车则在事务/循环内重读最新行重试（最多 `16` 次），50 线程并发下实现零超扣、零丢账。
-- **进一步演进（加分项）**：当单个大租户 QPS 极高（每秒几千次扣费）导致单行 `users` 乐观锁频繁自旋时，可以把用户额度在 Redis 做预扣减桶（或对热点账户分多行子账户 `user_id + shard_id` 散列扣费），再异步对账落库 MySQL。
+**额度流水与对账**
+39. 有了余额字段，为什么还要流水表？只有流水、没有余额字段行不行？
+40. 余额和流水在同一个事务里写。流水写失败了会怎样？如果它们不在同一个库里呢？
+41. 唯一键 `(request_id, type)` 解决什么问题？已经有账单状态判断了，为什么还要它？
+42. 对账发现余额比流水少了 10 元，你怎么排查？对账为什么只报告、不自动修？
+43. 流水有一亿条时，对账任务怎么跑才不拖慢线上？
+44. 三级账户按什么顺序加锁？两个请求以不同顺序锁同一批账户会怎样？预扣先锁账户再插账单，结算先改账单再锁账户，会不会死锁？怎么验证？
+45. RR 隔离级别下，事务里先 SELECT 读出 version，再按 version UPDATE，失败后在同一个事务里重读重试，会发生什么？（快照读和当前读的区别，第 10 节的第一个问题就是这个）
 
-### Q3：为什么 `settle()` 和 `refund()` 不会在 SSE 断线或超时回调里被重复执行两次？
-1. **代码层**：`GatewayOrchestratorService` 为每个流式请求绑定一个 `AtomicBoolean settled = new AtomicBoolean(false)`，无论是正常结束、`emitter.onTimeout`、`emitter.onError` 还是客户端断开抛 `IOException`，都必须先 `compareAndSet(false, true)` 成功才能进入结算。
-2. **数据库层兜底**：`QuotaRepository.transitionReservation` 带有条件谓词 `WHERE request_id = ? AND status = 'RESERVED'`，靠数据库行级原子更新保证即便跨实例重复调用，也只有第一次能把状态改成 `SETTLED` 或 `REFUNDED`。
+**消息队列与 Batch**
+46. Outbox 解决什么问题？不用 Outbox 时，先提交数据库再发消息、先发消息再提交数据库，各会出什么问题？
+47. 为什么说这是"至少一次"而不是"恰好一次"？消费端怎么做到幂等？
+48. RabbitMQ 的 publisher confirm 和消费者 ack 分别保证什么，不保证什么？
+49. Worker 处理到一半崩溃，消息会怎样？租约过期后被另一个 Worker 接手，原来的 Worker 又恢复了，它的结果会不会覆盖新结果？
+50. 延迟重试怎么用 TTL 和死信交换机实现？为什么要分几档重试队列，而不是在一个队列里给每条消息设不同的 TTL？（提示：队列只检查队头消息是否过期）
+51. 取消和执行完成同时发生，最终状态由什么决定？
+52. RabbitMQ 和 Kafka、RocketMQ 有什么区别？这个场景为什么选 RabbitMQ？
+53. `FOR UPDATE SKIP LOCKED` 是什么？多个发布器实例同时跑，为什么不会重复领取？
 
-### Q4：如果网关进程刚 `reserve()` 完还没来得及 `settle()` 就直接被 `kill -9` 或 OOM 杀死了，冻结额度岂不是永远锁死？
-- 这就是为什么要配 `quota_reservations` 流水表 + [`ReservationSweeper.java`](../src/main/java/dev/daemon/gateway/billing/ReservationSweeper.java)。
-- `@Scheduled` 定时任务扫描 `status = 'RESERVED' AND created_at < now - 300s` 的超时挂起单，幂等回滚 `frozen_quota -> quota_balance` 并把状态标记为 `TIMEOUT_RECOVERED`。
-
-### Q5：为什么 Redis 限流必须写进一个 Lua 脚本？两个 ZSET 分别调用 `ZCARD` / `ZADD` 不行吗？
-1. **并发竞态（TOCTOU）**：如果不原子执行，并发请求同时读到当前 RPM=59（上限 60），全部放行导致超限。
-2. **双维状态污染**：如果先调 RPM 脚本通过并 `ZADD` 了，紧接着查 TPM 超限被拒，刚才记进 RPM 的那条请求就成了脏数据，平白消耗了用户真实可用的 RPM 名额。
-3. **Lua 原子性**：Redis 单线程原子执行整段 [`sliding_window_dual.lua`](../src/main/resources/lua/sliding_window_dual.lua)，同时清理过期窗口并检查 RPM 和 TPM，只有**两个维度都放行**才同时写入两个 ZSET 并刷新 `PEXPIRE`。
-
-### Q6：Redis 突然超时或挂了，你的网关是直接全站报错 500，还是怎么处理？（One-API Issue #761）
-- 在 [`RedisSlidingWindowRateLimiter.java`](../src/main/java/dev/daemon/gateway/ratelimit/RedisSlidingWindowRateLimiter.java) 中捕获 `DataAccessException`（含连接超时），按配置降级：
-  - `FAIL_OPEN`（默认，保可用性）：记告警日志后放行请求，由后续的 MySQL 额度预扣兜底防超额；
-  - `FAIL_CLOSED`（保安全）：返回带 `Retry-After` 的 `429`，保护下游上游渠道不被突发流量打穿。
-
-### Q7：为什么调用日志用有界队列异步批量写，而不是同步 `INSERT`？队列满了怎么办？
-- 同步写 `call_logs` 会把磁盘 fsync / 网络 RTT 叠加到接口 P99 延迟上，且高并发时迅速打满数据库连接池。
-- [`AsyncCallLogService.java`](../src/main/java/dev/daemon/gateway/logging/AsyncCallLogService.java) 使用有界 `LinkedBlockingQueue`（默认 4096）+ 单后台线程按批（100 条或 500ms）执行 JDBC `batchUpdate`，配合 `@PreDestroy` 优雅停机刷盘。队列满时非阻塞 `queue.offer()` 直接丢弃并累加 `droppedCount` 监控指标——**宁可丢部分非核心审计日志，也不阻塞主链路或引发 JVM OOM**。
-
-### Q8：日志表千万级数据以后，`LIMIT 100000, 20` 为什么会慢死？你的游标分页是怎么解决的？
-- 传统 `OFFSET 100000` 会让 InnoDB 扫描并丢弃前 10 万条记录，回表代价极高。
-- [`CallLogRepository.findByUserCursor`](../src/main/java/dev/daemon/gateway/logging/CallLogRepository.java) 使用 `(created_at, id)` 联合游标：`WHERE user_id = ? AND (created_at < ? OR (created_at = ? AND id < ?)) ORDER BY created_at DESC, id DESC LIMIT 21`（多查 1 条判断 `hasMore`）。配合联合索引 `idx_call_logs_user_created_id(user_id, created_at, id)`，直接通过 B+ 树索引定位断点，翻到第 1 万页依然是毫秒级。
-
-### Q9：MySQL 大表 `call_logs` 上线后要加字段怎么办？直接 `ALTER TABLE ADD COLUMN` 会有什么风险？
-- 在 [`001_init.sql`](../deploy/mysql/001_init.sql) 里专门标注了生产 DDL 规范：MySQL 8.0 默认会尽量走 `INSTANT` / `INPLACE`，但老版本或特定变更如果触发 `COPY` 表重建，会持元数据锁（MDL）阻塞所有线上读写。应显式指定 `ALGORITHM=INSTANT` 或 `ALGORITHM=INPLACE, LOCK=NONE`，或使用 `gh-ost` / `pt-online-schema-change` 无锁变更；同时可按月对 `created_at` 做 `RANGE` 分区方便冷数据 `DROP PARTITION` 秒级清理。
-
-### Q10：Java 知识点联动——你在这个项目里真正用到了哪些 Java 并发与核心机制？
-- **线程安全与同步原语**：`CircuitBreaker` 用 `synchronized` 保护状态机跃迁；`GatewayOrchestratorService` 用 `AtomicBoolean`（CAS 保证 SSE 结算恰好一次）与 `AtomicInteger`；`AsyncCallLogService` 用 `LinkedBlockingQueue`（内部两把 `ReentrantLock` 读写分离锁）+ `AtomicLong`；`ChannelRouter` 用 `ConcurrentHashMap.computeIfAbsent`；
-- **Java 17 现代特性**：`record` 不可变领域模型、Text Blocks 多行 SQL、Pattern Matching (`if (lastError instanceof GatewayException ge)`)、`java.net.http.HttpClient` 原生流式读行；
-- **Spring 核心**：`@ConfigurationProperties` 类型安全配置、`@ConditionalOnProperty` 按配置切换内存/Redis 限流实现、`@Transactional` 声明式事务、`@Scheduled` 定时巡检、`@RestControllerAdvice` 全局统一异常与 `Retry-After` 响应头。
-
----
-
-## 三、基于本仓库表结构的 5 道手写 SQL 训练题（对标字节/美团一面）
-
-自己尝试不看 `CallLogRepository.java` 手写一遍，再核对参考答案：
-
-1. **按时间区间聚合统计（防索引失效）**：统计 `user_id = 1` 在 2026 年 11 月按 `model` 分组的调用次数、总费用和缓存命中率。
-   - *考点*：必须写 `created_at >= '2026-11-01' AND created_at < '2026-12-01'`，严禁写 `DATE_FORMAT(created_at, ...)`！
-2. **游标分页防重防漏**：给定上一页最后一条的 `(created_at, id)`，查下一页 20 条记录。
-   - *考点*：`created_at` 可能在同一毫秒重复，必须用 `id` 作为二级 tie-breaker：`WHERE user_id = ? AND (created_at < ? OR (created_at = ? AND id < ?)) ORDER BY created_at DESC, id DESC LIMIT 21`。
-3. **统计消费 Top-3 用户**：查询累计消费超过 `$1.00`（`1_000_000`）的用户及总消费，按降序取前 3。
-   - *考点*：`JOIN users` + `GROUP BY u.id, u.username` + `HAVING SUM(cost_quota) > 1000000` + `ORDER BY ... LIMIT 3`。
-4. **巡检孤儿冻结单**：找出状态为 `RESERVED` 且创建超过 5 分钟、累计冻结金额最高的异常用户。
-5. **计算每条渠道的成功率与 P99/平均耗时**：`AVG(latency_ms)` 与 `SUM(CASE WHEN http_status = 200 THEN 1 ELSE 0 END) * 1.0 / COUNT(*)`。
+**可观测性与故障**
+54. 指标的标签里为什么不能放 user_id？
+55. P99 比 P50 高很多，你会从哪些方向查？
+56. MySQL 挂了，网关为什么选择拒绝请求，而不是先放行、事后补记账？
+57. 一个渠道变慢，怎么证明它没有拖垮其他渠道？舱壁为什么用信号量而不是线程池？
+58. 两个实例各自维护熔断状态，会有什么问题？什么时候值得把它放到 Redis？

@@ -1,112 +1,57 @@
-<div align="center">
+# llm-gateway
 
-# llm-gateway-java
+这是一个用于学习和简历展示的 Java 后端项目，业务背景是假设的企业内部统一模型服务平台。施工依据是设计文档 v0.4；当前开发范围为 M0 脚手架，后续功能按 M1–M8 分阶段实现。
 
-**Production-grade Java 17 + Spring Boot 3.2 LLM API Gateway inspired by New-API / One-API — featuring TCC optimistic-lock quota billing, atomic Redis Lua dual-dimension rate limiting, 3-state circuit breaker routing, SSE streaming settlement, and async batch logging.**
+## 来源与当前状态
 
-<p>
-  <a href="README_ZH.md">简体中文</a> ·
-  <a href="docs/decisions.md">Architecture Decisions (ADRs)</a> ·
-  <a href="docs/STUDY_GUIDE_AND_INTERVIEW_QA.md">Study Guide & Interview Q&A</a> ·
-  <a href="#architecture">Architecture</a>
-</p>
+初始实现由 Antigravity 于 2026-11-30 生成。提交 `caea0f5` 原样保存了 62 个文件，未包含 `target/`。原始源码目录保持只读。原始测试使用的数据库和测试方式不能证明 MySQL 并发账务正确性，因此不沿用原 README 的并发和性能结论。
 
-<p>
-  <img src="https://img.shields.io/badge/Java-17-ea580c?style=flat-square" alt="Java 17" />
-  <img src="https://img.shields.io/badge/Spring_Boot-3.2.4-16a34a?style=flat-square" alt="Spring Boot 3" />
-  <img src="https://img.shields.io/badge/Persistence-MySQL_8_%2F_H2-2563eb?style=flat-square" alt="MySQL 8" />
-  <img src="https://img.shields.io/badge/Rate_Limit-Redis_Lua_(RPM%2BTPM)-dc2626?style=flat-square" alt="Redis Lua" />
-  <img src="https://img.shields.io/badge/License-MIT-475569?style=flat-square" alt="MIT License" />
-</p>
+M0 由 Codex 建立 Java 21、Spring Boot 3.5.16 的 Maven 双模块工程，引入 MyBatis、Flyway、真实 MySQL 8 / Redis 7 集成测试和独立 mock 服务。旧业务代码尚未迁移到运行模块，避免旧表、旧接口与 v0.4 混用；后续按里程碑从首个提交读取、复核和重写。M2 会先复现原预扣实现的 100 线程行为。
 
-</div>
+当前网关只提供健康检查。鉴权、网关转发、计费、限流、管理后台均待后续里程碑完成。mock 自己的 JSON / SSE 响应不代表网关已实现转发。
 
----
+## 本地验证
 
-## Architecture
+需要 JDK 21、Maven 3.9、正在运行的 Linux Docker 引擎及 Compose。部署辅助检查复用 Java 和 Maven。
 
-```mermaid
-flowchart TB
-    Client["Client / Agent / k6 Bench<br/>POST /v1/chat/completions"] --> Auth["TokenAuthService<br/>(SHA-256 Key Hash + Expiry)"]
-    Auth --> RL["Dual Sliding-Window Rate Limiter<br/>(Redis + Lua ZSET / In-Memory)<br/>RPM + TPM + FAIL_OPEN/CLOSED"]
-    RL --> TCC["QuotaService (TCC + Optimistic Lock)<br/>reserve(balance -> frozen) -> settle / refund"]
-    TCC --> Router["ChannelRouter<br/>Priority Tiers · Weighted Random · 3-State Circuit Breaker"]
-
-    Router --> OA["OpenAI Adapter<br/>(SSE + cached_tokens)"]
-    Router --> DS["DeepSeek Adapter<br/>(prompt_cache_hit_tokens)"]
-    Router --> MK["Mock Upstream Adapter<br/>(Zero-key local & k6 testing)"]
-
-    TCC -.-> Sweeper["@Scheduled ReservationSweeper<br/>Recovers stale RESERVED rows"]
-    Router --> Logger["AsyncCallLogService<br/>Bounded BlockingQueue -> JDBC batchUpdate"]
-    Logger --> DB[("MySQL 8.0 / H2<br/>Cursor Pagination + Half-Open SQL Analytics")]
+```sh
+java -version
+mvn -version
+docker info
+mvn -B -ntp verify
 ```
 
-### TCC Pre-Deduct & Streaming Settlement Sequence
+普通 HTTP 测试由 Surefire 执行；`GatewayInfrastructureIT` 由 Failsafe 在 `verify` 中运行，必须实际启动 MySQL 8 和 Redis 7 容器。没有 Docker 会报错，不会跳过测试或回退到内存实现。
 
-```mermaid
-sequenceDiagram
-    participant C as Client
-    participant GW as GatewayOrchestrator
-    participant DB as MySQL (users / reservations)
-    participant UP as Upstream LLM Channel
+## Compose 部署
 
-    C->>GW: POST /v1/chat/completions (Bearer key)
-    GW->>DB: reserve(): balance -= est, frozen += est (WHERE version = v)
-    GW->>UP: Forward sync or SSE stream
-    alt Upstream succeeds
-        UP-->>GW: Response / chunks + actual usage (incl. cached tokens)
-        GW->>DB: settle(): frozen -= est, refund (est - actual) idempotently
-        GW-->>C: 200 JSON or SSE [DONE]
-    else Upstream fails or client aborts mid-stream
-        UP-->>GW: Error / disconnect
-        GW->>DB: Settle emitted chunks OR refund() full frozen quota
-        GW-->>C: 502 / stream termination (zero leaked frozen quota)
-    end
+在仓库根目录执行：
+
+```sh
+java deploy/PrepareEnvironment.java
+docker compose up --build --detach
+mvn -B -ntp -pl gateway -am test-compile failsafe:integration-test failsafe:verify '-Dit.test=ComposeSmokeCheck' '-Dfailsafe.failIfNoSpecifiedTests=false'
+docker compose ps
 ```
 
----
+初始化脚本生成只保存在本地 `.env` 的数据库口令，不打印口令；已存在 `.env` 时会退出并保持原文件。上游 API Key、加密密钥、JWT 密钥只保留环境变量占位，M0 尚不使用它们。
 
-## Key Features & Engineering Highlights
+默认访问地址：[网关健康检查](http://localhost:18080/actuator/health)、[mock 健康检查](http://localhost:18081/actuator/health)。MySQL 和 Redis 分别绑定本机 13306、16379，避免占用常见的本地服务端口。端口可通过 `.env` 修改。表只由网关启动时的 Flyway 迁移创建。
 
-| Module | Implementation Details |
-| :--- | :--- |
-| **Micro-USD Segmented Pricing** | Integer micro-USD (`1 USD = 1_000_000`) preventing floating-point drift; tiered >32k long-context pricing + Prompt Cache read discounts & cache-write surcharges (`PricingEngine.java`) |
-| **TCC Billing + Optimistic Lock** | Pre-reserves worst-case quota into `frozen_quota` with `version`-guarded CAS retries, settles exact difference idempotently (`WHERE status = 'RESERVED'`), fixes One-API #898 (`unlimited_quota`), and recovers orphaned reservations via `ReservationSweeper` |
-| **Atomic RPM + TPM Rate Limiter** | Redis + Lua dual-`ZSET` sliding window (`sliding_window_dual.lua`) enforcing both RPM and TPM atomically with `Retry-After` headers and configurable `FAIL_OPEN`/`FAIL_CLOSED` fallback on Redis timeout (One-API #761) |
-| **Failover & 3-State Breaker** | Priority-tiered weighted random selection backed by `CLOSED -> OPEN -> HALF_OPEN -> CLOSED` circuit breakers with automatic multi-channel failover |
-| **Streaming SSE Proxy** | Java 17 `HttpClient` line-by-line SSE parser + Spring `SseEmitter` (`X-Accel-Buffering: no`) with `AtomicBoolean` single-settlement guard |
-| **Async Batch Logs & Cursor API** | Bounded `LinkedBlockingQueue` + daemon `batchUpdate` flusher, `(created_at, id)` keyset cursor pagination, and half-open date-range SQL cost analytics |
+mock 提供 `POST /v1/chat/completions`，支持 JSON、SSE、可配置延迟、错误率和分片间隔。`MOCK_DELAY_MS` 默认 200，`MOCK_ERROR_RATE` 默认 0，`MOCK_STREAM_INTERVAL_MS` 默认 20。响应的 usage 是固定合成数据：3 个输入、5 个输出，用于可复现测试，不代表真实模型分词。
 
----
+停止服务并保留数据库卷：
 
-## Quick Start
-
-### 1. Run Full Test Suite (Zero External Dependencies — H2 MySQL Mode)
-
-```bash
-mvn test
+```sh
+docker compose down
 ```
 
-### 2. Run Locally as a Standalone Server
+## CI 与学习材料
 
-```bash
-mvn spring-boot:run
-# Gateway listening on http://localhost:8080
-```
+GitHub Actions 配置执行 Java 21 的 `mvn verify`，随后构建 Compose 并执行同一个冒烟脚本。按本次任务要求未推送远程仓库，所以没有远程 CI 绿色结论。
 
-### 3. Run Production Stack (MySQL 8.0 + Redis 7 + Gateway) & `k6` Conservation Audit
+- [M0 讲解与验收记录](docs/milestones/M0.md)
+- [设计决策](docs/decisions.md)
+- [58 道自行作答的学习问题](docs/STUDY_GUIDE_AND_INTERVIEW_QA.md)
 
-```bash
-docker compose up --build
-k6 run loadtest/k6_gateway_bench.js
-```
-
-## Documentation
-
-- [`docs/decisions.md`](docs/decisions.md) — Architecture Decision Records (ADRs)
-- [`docs/STUDY_GUIDE_AND_INTERVIEW_QA.md`](docs/STUDY_GUIDE_AND_INTERVIEW_QA.md) — Reading order, 10 deep-dive Java/MySQL/Redis interview Q&As, and 5 SQL drills
-- [`deploy/mysql/001_init.sql`](deploy/mysql/001_init.sql) — Production MySQL 8.0 InnoDB schema with partitioning & Online DDL notes
-
-## License
-
-Released under the [MIT License](LICENSE).
+只将实际运行结果写入验收记录。尚未执行并发压测，没有 QPS、P99、并发流式连接数结论。
