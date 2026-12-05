@@ -16,6 +16,8 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
+      - name: Prepare ephemeral test credentials
+        run: java deploy/PrepareEnvironment.java --ci
       - name: Verify with real MySQL and Redis containers
         run: mvn -B -ntp verify
       - name: Prepare local Compose credentials

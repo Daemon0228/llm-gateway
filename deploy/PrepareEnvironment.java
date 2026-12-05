@@ -4,9 +4,24 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.security.SecureRandom;
 import java.util.HexFormat;
+import java.util.Base64;
 
 public class PrepareEnvironment {
     public static void main(String[] args) throws Exception {
+        if (args.length == 1 && args[0].equals("--ci")) {
+            String destination = System.getenv("GITHUB_ENV");
+            if (destination == null) { throw new IllegalStateException("CI environment export path is missing"); }
+            byte[] encryption = new byte[32];
+            byte[] upstream = new byte[24];
+            SecureRandom random = new SecureRandom();
+            random.nextBytes(encryption);
+            random.nextBytes(upstream);
+            Files.writeString(Path.of(destination), "\nENCRYPTION_KEY=" + Base64.getEncoder().encodeToString(encryption)
+                    + "\nM1_TEST_UPSTREAM_API_KEY=" + HexFormat.of().formatHex(upstream) + "\n",
+                    StandardCharsets.UTF_8, StandardOpenOption.APPEND);
+            System.out.println("Configured ephemeral CI encryption and mock credentials without printing values.");
+            return;
+        }
         Path destination = Path.of(".env");
         if (Files.exists(destination)) {
             System.err.println(".env already exists; left unchanged");
