@@ -48,7 +48,7 @@ class RelayIT extends DatabaseIntegrationSupport {
     @Test
     void officialSdkNonStreamingCallWorksWithOnlyTheGatewayBaseUrl() throws Exception {
         String model = model();
-        var identity = identity(model);
+        var identity = funded(model);
         long channel = channel(model, regular);
         var client = sdk(identity);
         try {
@@ -68,14 +68,13 @@ class RelayIT extends DatabaseIntegrationSupport {
         assertNull(log.get("error_type"));
         assertFalse(log.toString().contains(identity.key()));
         assertFalse(log.toString().contains(System.getenv("M1_TEST_UPSTREAM_API_KEY")));
-        assertEquals(0L, ((Number) log.get("cost")).longValue());
-        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM billing_records", Integer.class));
+        assertBill(log, 13L, "SETTLE");
     }
 
     @Test
     void officialSdkStreamingCallPreservesChunksAndLogsTheFinalUsage() throws Exception {
         String model = model();
-        var identity = identity(model);
+        var identity = funded(model);
         channel(model, regular);
         long completed = regular.activity().path("completed").asLong();
         var client = sdk(identity);
@@ -92,6 +91,7 @@ class RelayIT extends DatabaseIntegrationSupport {
         assertEquals(3, ((Number) log.get("prompt_tokens")).intValue());
         assertEquals(5, ((Number) log.get("completion_tokens")).intValue());
         assertNotNull(log.get("ttft_ms"));
+        assertBill(log, 13L, "SETTLE");
         assertNull(log.get("error_type"));
         assertEquals(0, regular.activity().path("active").asInt());
         assertEquals(completed + 1, regular.activity().path("completed").asLong());
@@ -100,7 +100,7 @@ class RelayIT extends DatabaseIntegrationSupport {
     @Test
     void closingTheSdkStreamClosesTheUpstreamBeforeItCanFinish() throws Exception {
         String model = model();
-        var identity = identity(model);
+        var identity = funded(model);
         channel(model, slow);
         long completed = slow.activity().path("completed").asLong();
         long disconnected = slow.activity().path("disconnected").asLong();
@@ -111,6 +111,14 @@ class RelayIT extends DatabaseIntegrationSupport {
             try (var stream = client.chat().completions().createStreaming(params(model))) {
                 assertTrue(stream.stream().findFirst().isPresent());
                 assertEquals(1, slow.activity().path("active").asInt());
+                // 另一个连接必须能看到已提交账单，并可立即取得全部账户行锁。
+                assertEquals(1, jdbc.queryForObject("SELECT status FROM billing_records WHERE token_id=?",
+                        Integer.class, identity.token()));
+                assertEquals(2, jdbc.queryForList("""
+                        SELECT id FROM quota_accounts WHERE (owner_type=1 AND owner_id=?)
+                         OR (owner_type=2 AND owner_id=?) FOR UPDATE NOWAIT
+                        """, identity.department(), identity.user()).size());
+                jdbc.update("UPDATE model_prices SET output_price=0 WHERE model=?", model);
             }
             long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
             while (slow.activity().path("active").asInt() != 0 && System.nanoTime() < deadline) { Thread.sleep(25); }
@@ -124,6 +132,7 @@ class RelayIT extends DatabaseIntegrationSupport {
         var log = awaitLog(identity);
         assertEquals(499, ((Number) log.get("status_code")).intValue());
         assertEquals("client_abort_estimated", log.get("error_type"));
+        assertEstimatedBill(log);
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM request_logs WHERE token_id=?", Integer.class, identity.token()));
         System.out.println("M1_CANCEL_OBSERVED active=0->1->0 completed_delta=0 disconnected_delta=1 elapsed_ms="
                 + (System.nanoTime() - started) / 1_000_000);
@@ -132,7 +141,7 @@ class RelayIT extends DatabaseIntegrationSupport {
     @Test
     void forbiddenModelIsRejectedBeforeOpeningAChannelAndIsLogged() throws Exception {
         String model = model();
-        var identity = identity(model);
+        var identity = funded(model);
         var response = raw(identity, model + "-other", false);
         assertEquals(403, response.statusCode());
         var log = awaitLog(identity);
@@ -143,29 +152,33 @@ class RelayIT extends DatabaseIntegrationSupport {
     @Test
     void missingChannelReturns503AndIsLoggedOnce() throws Exception {
         String model = model();
-        var identity = identity(model);
+        var identity = funded(model);
         var response = raw(identity, model, false);
         assertEquals(503, response.statusCode());
         assertTrue(response.body().contains("no_available_channel"));
-        assertEquals("no_available_channel", awaitLog(identity).get("error_type"));
+        var log = awaitLog(identity);
+        assertEquals("no_available_channel", log.get("error_type"));
+        assertBill(log, 0, "RELEASE");
     }
 
     @Test
     void upstreamFailureReturnsASafeOpenAiErrorAndOneLog() throws Exception {
         String model = model();
-        var identity = identity(model);
+        var identity = funded(model);
         channel(model, failing);
         var response = raw(identity, model, false);
         assertEquals(502, response.statusCode());
         assertTrue(response.body().contains("\"error\""));
         assertFalse(response.body().contains(System.getenv("M1_TEST_UPSTREAM_API_KEY")));
-        assertEquals("upstream_error", awaitLog(identity).get("error_type"));
+        var log = awaitLog(identity);
+        assertEquals("upstream_error", log.get("error_type"));
+        assertBill(log, 0, "RELEASE");
     }
 
     @Test
     void missingUsageIsEstimatedAndExplicitlyMarked() throws Exception {
         String model = model();
-        var identity = identity(model);
+        var identity = funded(model);
         channel(model, noUsage);
         var response = raw(identity, model, true);
         assertEquals(200, response.statusCode());
@@ -174,12 +187,13 @@ class RelayIT extends DatabaseIntegrationSupport {
         assertEquals("usage_estimated", log.get("error_type"));
         assertTrue(((Number) log.get("prompt_tokens")).intValue() > 0);
         assertTrue(((Number) log.get("completion_tokens")).intValue() > 0);
+        assertEstimatedBill(log);
     }
 
     @Test
     void corruptedEncryptedCredentialsFailClosed() throws Exception {
         String model = model();
-        var identity = identity(model);
+        var identity = funded(model);
         long channel = channel(model, regular);
         byte[] stored = jdbc.queryForObject("SELECT api_key_enc FROM channels WHERE id=?", byte[].class, channel);
         stored[stored.length - 1] ^= 1;
@@ -189,7 +203,69 @@ class RelayIT extends DatabaseIntegrationSupport {
         assertEquals("channel_key_error", awaitLog(identity).get("error_type"));
     }
 
-    private String model() { return "m1-" + UUID.randomUUID(); }
+    @Test
+    void insufficientDepartmentReturns402WithoutOpeningStreamOrCreatingBill() throws Exception {
+        String model = model();
+        var identity = identity(model);
+        price(model);
+        channel(model, regular);
+        allocate(account("users", identity.user()), 10000);
+        var before = regular.activity();
+        var response = raw(identity, model, true);
+        assertEquals(402, response.statusCode());
+        assertTrue(response.body().contains("insufficient_department_quota"));
+        assertNull(awaitLog(identity).get("channel_id"));
+        assertEquals(before, regular.activity());
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM billing_records WHERE token_id=?", Integer.class, identity.token()));
+    }
+
+    @Test
+    void missingPriceFailsBeforeReservation() throws Exception {
+        String model = model();
+        var identity = identity(model);
+        channel(model, regular);
+        var response = raw(identity, model, false);
+        assertEquals(503, response.statusCode());
+        assertTrue(response.body().contains("price_unavailable"));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM billing_records WHERE token_id=?", Integer.class, identity.token()));
+    }
+
+    private void assertEstimatedBill(Map<String, Object> log) {
+        long completion = ((Number) log.get("completion_tokens")).longValue();
+        assertTrue(completion > 0);
+        assertBill(log, ((Number) log.get("prompt_tokens")).longValue() + 2 * completion, "SETTLE");
+    }
+
+    private void assertBill(Map<String, Object> log, long cost, String type) {
+        Object id = log.get("request_id");
+        assertEquals(cost, ((Number) log.get("cost")).longValue());
+        assertEquals(cost, jdbc.queryForObject("SELECT actual_cost FROM billing_records WHERE request_id=?", Long.class, id));
+        assertEquals(type.equals("RELEASE") ? 3 : 2, jdbc.queryForObject(
+                "SELECT status FROM billing_records WHERE request_id=?", Integer.class, id));
+        assertEquals(2, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM quota_ledger l JOIN quota_accounts a ON l.account_id=a.id
+                 WHERE l.request_id=? AND l.type=? AND a.frozen_quota=0 AND a.used_quota=?
+                   AND a.quota=? AND l.balance_after=a.quota
+                """, Integer.class, id, type, cost, 10000-cost));
+    }
+
+    private long account(String table, long owner) {
+        return jdbc.queryForObject("SELECT account_id FROM " + table + " WHERE id=?", Long.class, owner);
+    }
+
+    private void price(String model) {
+        jdbc.update("INSERT INTO model_prices(model,input_price,output_price) VALUES(?,1000000,2000000)", model);
+    }
+
+    private Identity funded(String model) {
+        var identity = identity(model);
+        price(model);
+        allocate(account("departments", identity.department()), 10000);
+        allocate(account("users", identity.user()), 10000);
+        return identity;
+    }
+
+    private String model() { return "m2-" + UUID.randomUUID(); }
 
     private long channel(String model, MockServerProcess server) {
         long id = insert("INSERT INTO channels (name,type,base_url,api_key_enc) VALUES (?,'mock',?,?)", model,

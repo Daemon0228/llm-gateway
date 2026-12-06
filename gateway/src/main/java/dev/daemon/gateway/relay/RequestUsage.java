@@ -14,12 +14,13 @@ final class RequestUsage {
     RequestUsage(long started) { this.started = started; }
 
     void accept(JsonNode envelope, boolean stream) {
-        if (envelope.path("usage").isObject()) {
-            JsonNode usage = envelope.path("usage");
-            prompt = Math.max(0, usage.path("prompt_tokens").asInt());
-            completion = Math.max(0, usage.path("completion_tokens").asInt());
-            cached = Math.max(0, usage.path("prompt_tokens_details").path("cached_tokens").asInt(
-                    usage.path("prompt_cache_hit_tokens").asInt()));
+        JsonNode usage = envelope.path("usage");
+        if (validCount(usage.path("prompt_tokens")) && validCount(usage.path("completion_tokens"))) {
+            prompt = usage.path("prompt_tokens").intValue();
+            completion = usage.path("completion_tokens").intValue();
+            var hits = usage.path("prompt_tokens_details").path("cached_tokens");
+            if (!validCount(hits)) { hits = usage.path("prompt_cache_hit_tokens"); }
+            cached = validCount(hits) && hits.intValue() <= prompt ? hits.intValue() : 0;
             received = true;
         }
         for (JsonNode choice : envelope.path("choices")) {
@@ -38,10 +39,16 @@ final class RequestUsage {
         }
     }
 
-    boolean estimateIfMissing(ChatRequest request, TokenEstimator estimator) {
+    private boolean validCount(JsonNode value) {
+        return value.isIntegralNumber() && value.canConvertToInt() && value.intValue() >= 0;
+    }
+
+    boolean hasOutput() { return !output.isEmpty() || completion > 0; }
+
+    boolean estimateIfMissing(String model, int estimatedPrompt, TokenEstimator estimator) {
         if (received) { return false; }
-        prompt = estimator.count(request.model(), request.body().path("messages").toString());
-        completion = estimator.count(request.model(), output.toString());
+        prompt = estimatedPrompt;
+        completion = estimator.count(model, output.toString());
         return true;
     }
 

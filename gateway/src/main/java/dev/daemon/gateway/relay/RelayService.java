@@ -2,6 +2,8 @@ package dev.daemon.gateway.relay;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.daemon.gateway.auth.TokenPrincipal;
+import dev.daemon.gateway.billing.ChargeService;
+import dev.daemon.gateway.billing.PriceService;
 import dev.daemon.gateway.config.GatewayException;
 import dev.daemon.gateway.config.OpenAiErrors;
 import dev.daemon.gateway.config.UpstreamConfiguration;
@@ -13,6 +15,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionException;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -40,10 +43,14 @@ public class RelayService {
     private final ScheduledExecutorService deadlines;
     private final UpstreamConfiguration.Settings settings;
     private final Clock clock;
+    private final PriceService prices;
+    private final ChargeService charges;
 
     public RelayService(ChannelMapper channels, UpstreamClient upstream, RequestLogMapper logs, ObjectMapper json,
                         OpenAiErrors errors, TokenEstimator estimator, ScheduledExecutorService deadlines,
-                        UpstreamConfiguration.Settings settings, Clock clock) {
+                        UpstreamConfiguration.Settings settings, Clock clock, PriceService prices, ChargeService charges) {
+        this.prices = prices;
+        this.charges = charges;
         this.channels = channels;
         this.upstream = upstream;
         this.logs = logs;
@@ -62,12 +69,15 @@ public class RelayService {
         Long channelId = null;
         int status = 200;
         String errorType = null;
-        boolean upstreamSucceeded = false;
+        PriceService.Quote reservation = null;
         ScheduledFuture<?> deadline = null;
         try {
             if (!principal.allows(request.model())) {
                 throw new GatewayException(403, "model_not_allowed", "This API key cannot use the requested model");
             }
+            var quote = prices.quote(request);
+            charges.reserve(requestId, principal, request.model(), quote.pre());
+            reservation = quote;
             Channel channel = channels.findSingle(principal.groupName(), request.model());
             if (channel == null) {
                 throw new GatewayException(503, "no_available_channel", "No channel is available for the requested model");
@@ -83,7 +93,6 @@ public class RelayService {
                         .ifPresent(value -> response.setHeader("Retry-After", value));
                 throw new GatewayException(code, "upstream_error", "The upstream service rejected or failed the request");
             }
-            upstreamSucceeded = true;
             response.setStatus(200);
             response.setCharacterEncoding(StandardCharsets.UTF_8.name());
             if (request.stream()) {
@@ -112,7 +121,7 @@ public class RelayService {
             status = failure.status();
             errorType = failure.code().equals("channel_key_unavailable") ? "channel_key_error" : failure.code();
             respondIfPossible(response, output, failure, cancellation);
-        } catch (DataAccessException unavailable) {
+        } catch (DataAccessException | TransactionException unavailable) {
             status = 503;
             errorType = "database_unavailable";
             respondIfPossible(response, output, new GatewayException(status, errorType, "Database is unavailable"), cancellation);
@@ -125,11 +134,26 @@ public class RelayService {
         } finally {
             if (deadline != null) { deadline.cancel(false); }
             cancellation.close();
-            if (upstreamSucceeded && usage.estimateIfMissing(request, estimator)) {
-                errorType = errorType == null ? "usage_estimated" : errorType + "_estimated";
+            long cost = 0;
+            if (reservation != null) {
+                try {
+                    if (status != 200 && !usage.hasOutput()) {
+                        charges.release(requestId);
+                    } else {
+                        if (usage.estimateIfMissing(request.model(), reservation.estimatedPrompt(), estimator)) {
+                            errorType = errorType == null ? "usage_estimated" : errorType + "_estimated";
+                        }
+                        long actual = reservation.price().cost(usage.prompt(), usage.completion(), usage.cached());
+                        if (charges.settle(requestId, actual)) { cost = actual; }
+                    }
+                } catch (RuntimeException failure) {
+                    // 响应可能已经提交，保留待处理账单供补偿扫描，不能再给客户端拼接错误。
+                    errorType = "settlement_failed";
+                    LOG.error("Settlement failed requestId={} cause={}", requestId, failure.getClass().getSimpleName());
+                }
             }
             var record = new RequestLog(requestId, principal.userId(), principal.tokenId(), channelId, request.model(),
-                    request.stream(), usage.prompt(), usage.completion(), usage.cached(), 0L, status, errorType,
+                    request.stream(), usage.prompt(), usage.completion(), usage.cached(), cost, status, errorType,
                     0, usage.ttft(), RequestUsage.elapsed(started), createdAt);
             try {
                 logs.insert(record);
