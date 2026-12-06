@@ -12,6 +12,7 @@ import dev.daemon.gateway.ratelimit.RateLimiter;
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.TransactionException;
@@ -23,6 +24,9 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.HashSet;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -42,14 +46,16 @@ public class RelayService {
     private final PriceService prices;
     private final ChargeService charges;
     private final RateLimiter limiter;
+    private final Executor completionExecutor;
 
     public RelayService(ChannelSelector channels, UpstreamRelay upstream, RequestLogMapper logs,
                         OpenAiErrors errors, TokenEstimator estimator, ScheduledExecutorService deadlines,
                         UpstreamConfiguration.Settings settings, Clock clock, PriceService prices, ChargeService charges,
-                        RateLimiter limiter) {
+                        RateLimiter limiter, @Qualifier("applicationTaskExecutor") Executor completionExecutor) {
         this.prices = prices;
         this.charges = charges;
         this.limiter = limiter;
+        this.completionExecutor = completionExecutor;
         this.channels = channels;
         this.upstream = upstream;
         this.logs = logs;
@@ -102,35 +108,51 @@ public class RelayService {
             respondIfPossible(response, output, error, cancellation);
         } finally {
             cancellation.close();
-            long cost = 0;
-            if (reservation != null) {
-                try {
-                    if (status != 200 && !usage.hasOutput()) {
-                        charges.release(requestId);
-                    } else {
-                        if (usage.estimateIfMissing(request.model(), reservation.estimatedPrompt(), estimator)) {
-                            errorType = errorType == null ? "usage_estimated" : errorType + "_estimated";
-                        }
-                        long actual = reservation.price().cost(usage.prompt(), usage.completion(), usage.cached());
-                        if (charges.settle(requestId, actual)) { cost = actual; }
-                    }
-                } catch (RuntimeException failure) {
-                    // 响应可能已经提交，保留待处理账单供补偿扫描，不能再给客户端拼接错误。
-                    errorType = "settlement_failed";
-                    LOG.error("Settlement failed requestId={} cause={}", requestId, failure.getClass().getSimpleName());
-                }
-            }
-            var record = new RequestLog(requestId, principal.userId(), principal.tokenId(), progress.channelId, request.model(),
-                    request.stream(), usage.prompt(), usage.completion(), usage.cached(), cost, status, errorType,
-                    Math.max(0, progress.attempts - 1), usage.ttft(), RequestUsage.elapsed(started), createdAt);
+            var completion = new Completion(status, errorType, reservation);
             try {
-                logs.insert(record);
-            } catch (DataAccessException unavailable) {
-                // 响应可能已发出；不在 SSE 末尾拼接另一份错误，也不把日志当作计费凭据。
-                LOG.error("Request log persistence failed; requestId={}", requestId);
+                // MVC 会中断流式任务，不能让同一个取消信号关闭结算和写日志使用的 JDBC 连接。
+                CompletableFuture.runAsync(() -> finish(principal, request, requestId, started, createdAt,
+                        usage, progress, completion), completionExecutor).join();
+            } catch (RejectedExecutionException shuttingDown) {
+                LOG.error("Request completion could not be started; requestId={}", requestId);
             } finally {
                 if (interrupted) { Thread.currentThread().interrupt(); }
             }
+        }
+    }
+
+    private record Completion(int status, String errorType, PriceService.Quote reservation) { }
+
+    private void finish(TokenPrincipal principal, ChatRequest request, String requestId, long started,
+                        LocalDateTime createdAt, RequestUsage usage, Progress progress, Completion completion) {
+        long cost = 0;
+        String errorType = completion.errorType();
+        var reservation = completion.reservation();
+        if (reservation != null) {
+            try {
+                if (completion.status() != 200 && !usage.hasOutput()) {
+                    charges.release(requestId);
+                } else {
+                    if (usage.estimateIfMissing(request.model(), reservation.estimatedPrompt(), estimator)) {
+                        errorType = errorType == null ? "usage_estimated" : errorType + "_estimated";
+                    }
+                    long actual = reservation.price().cost(usage.prompt(), usage.completion(), usage.cached());
+                    if (charges.settle(requestId, actual)) { cost = actual; }
+                }
+            } catch (RuntimeException failure) {
+                // 响应可能已经提交，保留待处理账单供补偿扫描。
+                errorType = "settlement_failed";
+                LOG.error("Settlement failed requestId={} cause={}", requestId, failure.getClass().getSimpleName());
+            }
+        }
+        var record = new RequestLog(requestId, principal.userId(), principal.tokenId(), progress.channelId, request.model(),
+                request.stream(), usage.prompt(), usage.completion(), usage.cached(), cost, completion.status(), errorType,
+                Math.max(0, progress.attempts - 1), usage.ttft(), RequestUsage.elapsed(started), createdAt);
+        try {
+            logs.insert(record);
+        } catch (DataAccessException unavailable) {
+            // 日志失败不应回滚已经完成的账务变动。
+            LOG.error("Request log persistence failed; requestId={}", requestId);
         }
     }
 
