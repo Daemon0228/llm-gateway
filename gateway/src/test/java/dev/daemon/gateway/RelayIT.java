@@ -230,6 +230,66 @@ class RelayIT extends DatabaseIntegrationSupport {
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM billing_records WHERE token_id=?", Integer.class, identity.token()));
     }
 
+    @Test
+    void rpmRejectionIncludesRetryAfterAndDoesNotReserveOrOpenUpstream() throws Exception {
+        String model = model();
+        var identity = funded(model);
+        channel(model, regular);
+        jdbc.update("UPDATE tokens SET rpm_limit=1 WHERE id=?", identity.token());
+        assertEquals(200, raw(identity, model, true).statusCode());
+        assertBill(awaitLog(identity), 13, "SETTLE");
+        var before = regular.activity();
+        var rejected = raw(identity, model, true);
+        assertRateLimited(rejected);
+        assertEquals(before, regular.activity());
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM billing_records WHERE token_id=?",
+                Integer.class, identity.token()));
+    }
+
+    @Test
+    void tpmUsesEstimatedOutputAndAppliesAgainAfterRedisRecovers() throws Exception {
+        String model = model();
+        var identity = funded(model);
+        channel(model, regular);
+        // 默认 1024 个输出 Token 已超过上限，mock 的实际用量只有 8 个 Token。
+        jdbc.update("UPDATE tokens SET tpm_limit=100 WHERE id=?", identity.token());
+        var before = regular.activity();
+        assertRateLimited(raw(identity, model, true));
+        var docker = REDIS.getDockerClient();
+        docker.pauseContainerCmd(REDIS.getContainerId()).exec();
+        HttpResponse<String> admitted;
+        try {
+            admitted = raw(identity, model, true);
+            assertEquals(200, admitted.statusCode());
+        } finally {
+            docker.unpauseContainerCmd(REDIS.getContainerId()).exec();
+        }
+        assertBill(awaitLog("request_id", requestId(admitted)), 13, "SETTLE");
+        assertRateLimited(raw(identity, model, true));
+        assertEquals(before.path("completed").asLong() + 1, regular.activity().path("completed").asLong());
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM billing_records WHERE token_id=?",
+                Integer.class, identity.token()));
+    }
+
+    private void assertRateLimited(HttpResponse<String> response) throws Exception {
+        assertEquals(429, response.statusCode());
+        long seconds = Long.parseLong(response.headers().firstValue("Retry-After").orElseThrow());
+        assertTrue(seconds >= 1 && seconds <= 60);
+        assertTrue(response.body().contains("\"code\":\"rate_limit_exceeded\""));
+        String requestId = requestId(response);
+        var log = awaitLog("request_id", requestId);
+        assertEquals("rate_limit_exceeded", log.get("error_type"));
+        assertNull(log.get("channel_id"));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM billing_records WHERE request_id=?",
+                Integer.class, requestId));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM quota_ledger WHERE request_id=?",
+                Integer.class, requestId));
+    }
+
+    private String requestId(HttpResponse<String> response) {
+        return response.headers().firstValue("X-Request-Id").orElseThrow();
+    }
+
     private void assertEstimatedBill(Map<String, Object> log) {
         long completion = ((Number) log.get("completion_tokens")).longValue();
         assertTrue(completion > 0);
@@ -293,9 +353,13 @@ class RelayIT extends DatabaseIntegrationSupport {
     }
 
     private Map<String, Object> awaitLog(Identity identity) throws Exception {
+        return awaitLog("token_id", identity.token());
+    }
+
+    private Map<String, Object> awaitLog(String column, Object value) throws Exception {
         long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
         while (System.nanoTime() < deadline) {
-            var rows = jdbc.queryForList("SELECT * FROM request_logs WHERE token_id=?", identity.token());
+            var rows = jdbc.queryForList("SELECT * FROM request_logs WHERE " + column + "=?", value);
             if (!rows.isEmpty()) { assertEquals(1, rows.size()); return rows.getFirst(); }
             Thread.sleep(25);
         }

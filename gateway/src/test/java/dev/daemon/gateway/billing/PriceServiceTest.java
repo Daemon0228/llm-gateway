@@ -39,8 +39,10 @@ class PriceServiceTest {
                 """));
         var quote = service.quote(request);
         assertEquals(quote.estimatedPrompt() + 40L, quote.pre());
+        assertEquals(quote.estimatedPrompt() + 20L, quote.estimatedTokens());
         request.body().put("max_tokens", 7).put("n", 2);
         assertEquals(quote.estimatedPrompt() + 28L, service.quote(request).pre());
+        assertEquals(quote.estimatedPrompt() + 14L, service.quote(request).estimatedTokens());
         request.body().remove("max_tokens");
         request.body().put("max_completion_tokens", 3);
         assertEquals(quote.estimatedPrompt() + 12L, service.quote(request).pre());

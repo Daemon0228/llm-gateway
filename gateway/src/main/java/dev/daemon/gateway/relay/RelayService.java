@@ -10,6 +10,7 @@ import dev.daemon.gateway.config.UpstreamConfiguration;
 import dev.daemon.gateway.log.RequestLog;
 import dev.daemon.gateway.mapper.ChannelMapper;
 import dev.daemon.gateway.mapper.RequestLogMapper;
+import dev.daemon.gateway.ratelimit.RateLimiter;
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -45,12 +46,15 @@ public class RelayService {
     private final Clock clock;
     private final PriceService prices;
     private final ChargeService charges;
+    private final RateLimiter limiter;
 
     public RelayService(ChannelMapper channels, UpstreamClient upstream, RequestLogMapper logs, ObjectMapper json,
                         OpenAiErrors errors, TokenEstimator estimator, ScheduledExecutorService deadlines,
-                        UpstreamConfiguration.Settings settings, Clock clock, PriceService prices, ChargeService charges) {
+                        UpstreamConfiguration.Settings settings, Clock clock, PriceService prices, ChargeService charges,
+                        RateLimiter limiter) {
         this.prices = prices;
         this.charges = charges;
+        this.limiter = limiter;
         this.channels = channels;
         this.upstream = upstream;
         this.logs = logs;
@@ -76,6 +80,12 @@ public class RelayService {
                 throw new GatewayException(403, "model_not_allowed", "This API key cannot use the requested model");
             }
             var quote = prices.quote(request);
+            long retryAfter = limiter.retryAfterSeconds(principal.tokenId(), principal.rpmLimit(), principal.tpmLimit(),
+                    quote.estimatedTokens(), requestId);
+            if (retryAfter > 0) {
+                response.setHeader("Retry-After", Long.toString(retryAfter));
+                throw new GatewayException(429, "rate_limit_exceeded", "API key request or token rate limit exceeded");
+            }
             charges.reserve(requestId, principal, request.model(), quote.pre());
             reservation = quote;
             Channel channel = channels.findSingle(principal.groupName(), request.model());

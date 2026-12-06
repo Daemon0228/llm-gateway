@@ -23,7 +23,9 @@ public class PriceService {
         }
     }
 
-    public record Quote(ModelPrice price, int estimatedPrompt, long pre) { }
+    public record Quote(ModelPrice price, int estimatedPrompt, int estimatedCompletion, long pre) {
+        public long estimatedTokens() { return (long) estimatedPrompt + estimatedCompletion; }
+    }
 
     private final PriceMapper prices;
     private final TokenEstimator estimator;
@@ -48,7 +50,8 @@ public class PriceService {
                 prompt = Math.addExact(prompt, estimator.count(request.model(), body.get("tools").toString()));
             }
             // 同一请求保留预扣时的价格，避免流式输出期间调价改变结算依据。
-            return new Quote(price, prompt, price.cost(prompt, Math.multiplyExact(max, choices), 0));
+            int completion = Math.multiplyExact(max, choices);
+            return new Quote(price, prompt, completion, price.cost(prompt, completion, 0));
         } catch (ArithmeticException overflow) {
             throw new GatewayException(400, "invalid_request", "Requested usage exceeds the billing range");
         }
