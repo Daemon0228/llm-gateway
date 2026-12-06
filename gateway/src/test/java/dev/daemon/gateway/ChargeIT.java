@@ -38,11 +38,12 @@ class ChargeIT extends DatabaseIntegrationSupport {
     private void runShared(int budget) throws Exception {
         assertEquals("REPEATABLE-READ", jdbc.queryForObject("SELECT @@transaction_isolation", String.class));
         var p = funded(budget);
+        var reserved = new ConcurrentLinkedQueue<String>();
         int count = parallel(100, i -> {
             String id = request();
             try {
                 charges.reserve(id, p, "mock", 100);
-                assertTrue(charges.settle(id, 100));
+                reserved.add(id);
                 return true;
             } catch (GatewayException ex) {
                 assertEquals(402, ex.status());
@@ -50,6 +51,10 @@ class ChargeIT extends DatabaseIntegrationSupport {
             }
         });
         assertEquals(budget / 100, count);
+        for (long account : ids(p)) { check(account, 0, budget, 0); }
+        assertEquals(count, number("SELECT COUNT(*) FROM billing_records WHERE token_id=? AND status=1", p.tokenId()));
+        var requests = List.copyOf(reserved);
+        assertEquals(count, parallel(count, i -> charges.settle(requests.get(i), 100)));
         for (long account : ids(p)) { check(account, 0, 0, budget); }
         assertEquals(count, number("SELECT COUNT(*) FROM billing_records WHERE token_id=?", p.tokenId()));
         assertEquals(count, number("""
@@ -60,8 +65,32 @@ class ChargeIT extends DatabaseIntegrationSupport {
                        AND SUM(l.type='RESERVE')=3 AND SUM(l.type='SETTLE')=3
                 ) matched
                 """, p.tokenId()));
+        long rows = number("""
+                SELECT COUNT(*) FROM quota_ledger l JOIN billing_records b USING(request_id) WHERE b.token_id=?
+                """, p.tokenId());
+        assertEquals(count * 6L, rows);
         System.out.printf("M2 threads=100 initial=%d pre=100 success=%d 402=%d 409=0 remaining=0 frozen=0 bills=%d ledger=%d%n",
-                budget, count, 100-count, count, count*6);
+                budget, count, 100-count, count, rows);
+    }
+
+    @Test
+    void duplicateReservationCannotFreezeOrAppendAgain() {
+        var p = funded(100);
+        String id = request();
+        charges.reserve(id, p, "mock", 40);
+        assertThrows(DuplicateKeyException.class, () -> charges.reserve(id, p, "mock", 40));
+        for (long aid : ids(p)) { check(aid, 60, 40, 0); }
+        assertEquals(3, number("SELECT COUNT(*) FROM quota_ledger WHERE request_id=?", id));
+    }
+
+    @Test
+    void freeModelCanSettleWithoutAnArtificialMinimum() {
+        var p = funded(0);
+        String id = request();
+        charges.reserve(id, p, "mock", 0);
+        assertTrue(charges.settle(id, 0));
+        for (long aid : ids(p)) { check(aid, 0, 0, 0); }
+        assertEquals(3, number("SELECT COUNT(*) FROM quota_ledger WHERE request_id=? AND type='SETTLE'", id));
     }
 
     @Test
