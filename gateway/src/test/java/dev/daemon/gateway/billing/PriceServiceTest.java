@@ -1,0 +1,50 @@
+package dev.daemon.gateway.billing;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.daemon.gateway.config.GatewayException;
+import dev.daemon.gateway.relay.ChatRequest;
+import dev.daemon.gateway.relay.TokenEstimator;
+import org.junit.jupiter.api.Test;
+
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class PriceServiceTest {
+    @Test
+    void roundsOnceAndDiscountsOnlyCachedInput() {
+        var price = new ModelPrice(800_000, 300_000, 100_000L);
+        assertEquals(1, price.cost(1, 1, 1));
+        assertEquals(6, price.cost(10, 2, 5));
+        assertEquals(9, new ModelPrice(800_000, 300_000, null).cost(10, 2, 5));
+        assertEquals(0, price.cost(0, 0, 0));
+        assertThrows(IllegalArgumentException.class, () -> price.cost(1, 2, 3));
+    }
+
+    @Test
+    void supportsLargeRatesAndRejectsOverflow() {
+        var price = new ModelPrice(Long.MAX_VALUE, 1_000_000, null);
+        assertEquals(Long.MAX_VALUE, price.cost(1_000_000, 0, 0));
+        assertThrows(ArithmeticException.class, () -> price.cost(1_000_000, 1, 0));
+        assertThrows(IllegalArgumentException.class, () -> new ModelPrice(1, -1, null));
+    }
+
+    @Test
+    void quotesModelDefaultsExplicitLimitsAndMultipleChoices() throws Exception {
+        var price = new ModelPrice(1_000_000, 2_000_000, null);
+        var service = new PriceService(model -> price, new TokenEstimator(),
+                new PriceService.Limits(1024, Map.of("mock", 20)));
+        var request = ChatRequest.parse(new ObjectMapper().readTree("""
+                {"model":"mock","messages":[{"role":"user","content":"hello"}]}
+                """));
+        var quote = service.quote(request);
+        assertEquals(quote.estimatedPrompt() + 40L, quote.pre());
+        request.body().put("max_tokens", 7).put("n", 2);
+        assertEquals(quote.estimatedPrompt() + 28L, service.quote(request).pre());
+        request.body().remove("max_tokens");
+        request.body().put("max_completion_tokens", 3);
+        assertEquals(quote.estimatedPrompt() + 12L, service.quote(request).pre());
+        request.body().put("n", 0);
+        assertEquals(400, assertThrows(GatewayException.class, () -> service.quote(request)).status());
+    }
+}
