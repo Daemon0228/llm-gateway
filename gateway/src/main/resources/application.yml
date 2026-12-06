@@ -10,6 +10,10 @@ spring:
   threads:
     virtual:
       enabled: true
+  task:
+    execution:
+      # 保留 MVC 的虚拟线程执行器，即使应用已注册独立的超时调度器。
+      mode: force
   mvc:
     async:
       request-timeout: 35s

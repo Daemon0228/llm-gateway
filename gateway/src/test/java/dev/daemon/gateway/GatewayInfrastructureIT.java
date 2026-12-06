@@ -7,6 +7,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestComponent;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Bean;
@@ -16,6 +17,9 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 import org.springframework.web.servlet.function.RouterFunction;
 import org.springframework.web.servlet.function.ServerResponse;
 import org.testcontainers.containers.GenericContainer;
@@ -29,6 +33,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.HashSet;
 import java.util.Set;
@@ -132,6 +137,15 @@ class GatewayInfrastructureIT {
         }
     }
 
+    @Test
+    void streamsResponsesOnVirtualThreads() throws Exception {
+        try (var client = HttpClient.newHttpClient()) {
+            var probe = get(client, "/__test/virtual-stream");
+            assertEquals(200, probe.statusCode());
+            assertEquals("true", probe.body());
+        }
+    }
+
     private HttpResponse<String> get(HttpClient client, String path) throws Exception {
         return client.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
                 .timeout(Duration.ofSeconds(10)).GET().build(), HttpResponse.BodyHandlers.ofString());
@@ -145,9 +159,22 @@ class GatewayInfrastructureIT {
     @TestConfiguration(proxyBeanMethods = false)
     static class ProbeConfiguration {
         @Bean
+        StreamProbe streamProbe() { return new StreamProbe(); }
+
+        @Bean
         RouterFunction<ServerResponse> virtualThreadProbe() {
             return route(GET("/__test/virtual-thread"), request ->
                     ServerResponse.ok().body(Boolean.toString(Thread.currentThread().isVirtual())));
+        }
+    }
+
+    @RestController
+    @TestComponent
+    static class StreamProbe {
+        @GetMapping("/__test/virtual-stream")
+        StreamingResponseBody stream() {
+            return output -> output.write(Boolean.toString(Thread.currentThread().isVirtual())
+                    .getBytes(StandardCharsets.UTF_8));
         }
     }
 }
