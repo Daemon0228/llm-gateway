@@ -1,6 +1,6 @@
 # llm-gateway
 
-这是一个用于学习和简历展示的 Java 后端项目，业务背景是假设的企业内部统一模型服务平台。施工依据是设计文档 v0.4；当前已实现 M0 脚手架、M1 最小转发、M2 计费和 M3 对账与调额，后续功能按 M4–M8 分阶段推进。
+这是一个用于学习和简历展示的 Java 后端项目，业务背景是假设的企业内部统一模型服务平台。施工依据是设计文档 v0.4。当前已实现 M0 脚手架、M1 最小转发、M2 计费、M3 对账与调额、M4 限流。
 
 ## 来源与当前状态
 
@@ -12,7 +12,9 @@ M1 由 Codex 实现网关 Key 的 SHA-256 鉴权、Redis 60 秒缓存、渠道 K
 
 M2 已接入 MySQL 计价、部门和个人及可选 Key 额度、预扣与结算、超时释放。模型缺价时返回 503，任一级额度不足返回 402。普通转发保留上游 JSON，流式转发保留 SSE 事件，并请求最终 usage；缺失 usage 时用 jtokkit 估算，在日志中标记。
 
-M3 已实现乐观锁调额与 `ADJUST` 流水、每日对账任务 `ReconcileJob`（核对可用余额、冻结余额与 PENDING 账单、超时未决账单以及部门与员工当日结算跨级一致性），并接入 Spring Security + JWT 登录及部门预算、本部门员工调额、对账差异查询接口。限流、渠道权重、重试与熔断、其余管理后台接口与前端页面待后续里程碑完成。
+M3 已实现乐观锁调额与 `ADJUST` 流水、每日对账任务 `ReconcileJob`（核对可用余额、冻结余额与 PENDING 账单、超时未决账单以及部门与员工当日结算跨级一致性），并接入 Spring Security + JWT 登录及部门预算、本部门员工调额、对账差异查询接口。
+
+M4 对 `/v1/chat/completions` 按 Key 应用 Redis 60 秒滑动窗口，读取 `tokens.rpm_limit` 和 `tokens.tpm_limit`。超限返回 429 和 `Retry-After`，在预扣额度之前结束请求。Redis 不可用时放行并告警，请求继续按 MySQL 额度计费。渠道权重、重试与熔断、其余管理后台接口与前端页面待后续里程碑完成。
 
 ## M2 计费准备
 
@@ -82,6 +84,7 @@ GitHub Actions 配置执行 Java 21 的 `mvn verify`，随后构建 Compose 并�
 - [M1 讲解与验收记录](docs/milestones/M1.md)
 - [M2 讲解与验收记录](docs/milestones/M2.md)
 - [M3 讲解与验收记录](docs/milestones/M3.md)
+- [M4 讲解与验收记录](docs/milestones/M4.md)
 - [设计决策](docs/decisions.md)
 - [58 道自行作答的学习问题](docs/STUDY_GUIDE_AND_INTERVIEW_QA.md)
 
