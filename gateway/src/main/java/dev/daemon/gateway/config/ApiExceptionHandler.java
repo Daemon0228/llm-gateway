@@ -26,6 +26,11 @@ public class ApiExceptionHandler {
         return gateway(new GatewayException(400, "invalid_request", "Request body must be valid JSON"));
     }
 
+    @ExceptionHandler(IllegalArgumentException.class)
+    ResponseEntity<Map<String, Object>> badArgument(IllegalArgumentException error) {
+        return gateway(new GatewayException(400, "invalid_request", error.getMessage()));
+    }
+
     @ExceptionHandler(DataAccessException.class)
     ResponseEntity<Map<String, Object>> databaseUnavailable() {
         return gateway(new GatewayException(503, "database_unavailable", "Database is unavailable"));
