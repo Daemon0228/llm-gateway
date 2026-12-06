@@ -1,6 +1,6 @@
 # llm-gateway
 
-这是一个用于学习和简历展示的 Java 后端项目，业务背景是假设的企业内部统一模型服务平台。施工依据是设计文档 v0.4；当前开发范围为 M0 脚手架，后续功能按 M1–M8 分阶段实现。
+这是一个用于学习和简历展示的 Java 后端项目，业务背景是假设的企业内部统一模型服务平台。施工依据是设计文档 v0.4；当前已实现 M0 脚手架和 M1 最小转发，后续功能按 M2–M8 分阶段推进。
 
 ## 来源与当前状态
 
@@ -8,7 +8,9 @@
 
 M0 由 Codex 建立 Java 21、Spring Boot 3.5.16 的 Maven 双模块工程，引入 MyBatis、Flyway、真实 MySQL 8 / Redis 7 集成测试和独立 mock 服务。旧业务代码尚未迁移到运行模块，避免旧表、旧接口与 v0.4 混用；后续按里程碑从首个提交读取、复核和重写。M2 会先复现原预扣实现的 100 线程行为。
 
-当前网关只提供健康检查。鉴权、网关转发、计费、限流、管理后台均待后续里程碑完成。mock 自己的 JSON / SSE 响应不代表网关已实现转发。
+M1 由 Codex 实现网关 Key 的 SHA-256 鉴权、Redis 60 秒缓存、渠道 Key 的 AES-GCM 加密、`/v1/models`、单渠道普通与 SSE 转发、同步调用日志。官方 OpenAI Java SDK 4.119.0 在集成测试中实际调用网关，再通过网络访问独立的 mock 进程。验证记录见 [M1](docs/milestones/M1.md)。
+
+当前尚未计费，日志中的 cost 固定为 0，不创建账单或变动额度。限流、渠道权重、重试与熔断、管理后台也待后续里程碑完成。普通转发保留上游 JSON，流式转发保留 SSE 事件，并请求最终 usage；缺失 usage 时用 jtokkit 估算，在日志中标记。
 
 ## 本地验证
 
@@ -18,10 +20,25 @@ M0 由 Codex 建立 Java 21、Spring Boot 3.5.16 的 Maven 双模块工程，引
 java -version
 mvn -version
 docker info
+```
+
+测试需要两个只存在于进程环境中的临时值：Base64 编码的 32 字节 `ENCRYPTION_KEY`，以及非空的 `M1_TEST_UPSTREAM_API_KEY`。Windows PowerShell 示例：
+
+```powershell
+$random = [Security.Cryptography.RandomNumberGenerator]::Create()
+$encryption = New-Object byte[] 32
+$upstream = New-Object byte[] 24
+$random.GetBytes($encryption)
+$random.GetBytes($upstream)
+$env:ENCRYPTION_KEY = [Convert]::ToBase64String($encryption)
+$env:M1_TEST_UPSTREAM_API_KEY = [Convert]::ToBase64String($upstream)
+$random.Dispose()
 mvn -B -ntp verify
 ```
 
-普通 HTTP 测试由 Surefire 执行；`GatewayInfrastructureIT` 由 Failsafe 在 `verify` 中运行，必须实际启动 MySQL 8 和 Redis 7 容器。没有 Docker 会报错，不会跳过测试或回退到内存实现。
+测试密钥不打印、不写入源码或配置；一次性测试数据库随容器销毁。持久数据库中的渠道密文应使用稳定的环境加密密钥。CI 通过 `java deploy/PrepareEnvironment.java --ci` 向 GitHub 的临时环境导出文件写入随机测试值。
+
+Surefire 执行普通单元测试和 mock 的 HTTP 测试；Failsafe 执行真实 MySQL 8 / Redis 7 集成测试。`RelayIT` 启动打包后的独立 mock JVM，验证官方 SDK、同步日志和客户端断开。根工程先打包 mock，再执行网关测试；首次只测 gateway 时应先运行 `mvn -B -ntp -pl mock-upstream package`。没有 Docker 会报错，不会跳过容器验收。
 
 ## Compose 部署
 
@@ -34,11 +51,11 @@ mvn -B -ntp -pl gateway -am test-compile failsafe:integration-test failsafe:veri
 docker compose ps
 ```
 
-初始化脚本生成只保存在本地 `.env` 的数据库口令，不打印口令；已存在 `.env` 时会退出并保持原文件。上游 API Key、加密密钥、JWT 密钥只保留环境变量占位，M0 尚不使用它们。
+初始化脚本生成只保存在本地 `.env` 的数据库口令，不打印口令；已有 `.env` 时跳过初始化命令。M1 在使用渠道密文时读取进程环境中的 `ENCRYPTION_KEY`；未设置或密文无效时返回 503，不使用默认密钥。Key 和渠道管理接口尚未实现，SDK 验收通过一次性测试夹具准备账户、Key 哈希和加密渠道，不向开发数据库自动写入演示账户。
 
 默认访问地址：[网关健康检查](http://localhost:18080/actuator/health)、[mock 健康检查](http://localhost:18081/actuator/health)。MySQL 和 Redis 分别绑定本机 13306、16379，避免占用常见的本地服务端口。端口可通过 `.env` 修改。表只由网关启动时的 Flyway 迁移创建。
 
-mock 提供 `POST /v1/chat/completions`，支持 JSON、SSE、可配置延迟、错误率和分片间隔。`MOCK_DELAY_MS` 默认 200，`MOCK_ERROR_RATE` 默认 0，`MOCK_STREAM_INTERVAL_MS` 默认 20。响应的 usage 是固定合成数据：3 个输入、5 个输出，用于可复现测试，不代表真实模型分词。
+mock 提供 `POST /v1/chat/completions`，支持 JSON、SSE、可配置延迟、错误率和分片间隔。`MOCK_DELAY_MS` 默认 200，`MOCK_ERROR_RATE` 默认 0，`MOCK_STREAM_INTERVAL_MS` 默认 20，`MOCK_STREAM_CHUNKS` 默认 5。`MOCK_OMIT_USAGE` 可模拟缺失用量；独立测试进程通过环境变量 `MOCK_UPSTREAM_API_KEY` 要求鉴权。默认 usage 是合成数据：3 个输入、5 个输出，用于可复现测试，不代表真实模型分词。mock 健康检查的 `components.streams.details` 返回活跃、正常完成与断开流计数。
 
 停止服务并保留数据库卷：
 
@@ -48,9 +65,10 @@ docker compose down
 
 ## CI 与学习材料
 
-GitHub Actions 配置执行 Java 21 的 `mvn verify`，随后构建 Compose 并执行同一个冒烟脚本。按本次任务要求未推送远程仓库，所以没有远程 CI 绿色结论。
+GitHub Actions 配置执行 Java 21 的 `mvn verify`，随后构建 Compose 并执行冒烟检查。按任务要求未推送远程仓库，所以没有远程 CI 绿色结论。
 
 - [M0 讲解与验收记录](docs/milestones/M0.md)
+- [M1 讲解与验收记录](docs/milestones/M1.md)
 - [设计决策](docs/decisions.md)
 - [58 道自行作答的学习问题](docs/STUDY_GUIDE_AND_INTERVIEW_QA.md)
 
