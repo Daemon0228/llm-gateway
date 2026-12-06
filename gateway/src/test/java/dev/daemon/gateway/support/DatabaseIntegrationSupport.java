@@ -8,6 +8,8 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -45,6 +47,17 @@ public abstract class DatabaseIntegrationSupport {
     static void closeRedis(@Autowired LettuceConnectionFactory connectionFactory) { connectionFactory.stop(); }
 
     @Autowired protected JdbcTemplate jdbc;
+    @Autowired private PlatformTransactionManager transactions;
+
+    protected void allocate(long account, long amount) {
+        new TransactionTemplate(transactions).executeWithoutResult(tx -> {
+            jdbc.update("UPDATE quota_accounts SET quota=quota+? WHERE id=?", amount, account);
+            jdbc.update("""
+                    INSERT INTO quota_ledger(account_id,type,delta_available,delta_frozen,balance_after)
+                    SELECT id,'ALLOCATE',?,0,quota FROM quota_accounts WHERE id=?
+                    """, amount, account);
+        });
+    }
     @LocalServerPort protected int port;
 
     protected Identity identity(String models) {
