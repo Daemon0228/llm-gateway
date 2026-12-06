@@ -1,6 +1,6 @@
 # llm-gateway
 
-这是一个用于学习和简历展示的 Java 后端项目，业务背景是假设的企业内部统一模型服务平台。施工依据是设计文档 v0.4。当前已实现 M0 脚手架、M1 最小转发、M2 计费、M3 对账与调额、M4 限流。
+这是一个用于学习和简历展示的 Java 后端项目，业务背景是假设的企业内部统一模型服务平台。施工依据是设计文档 v0.4。当前已实现 M0 脚手架、M1 最小转发、M2 计费、M3 对账与调额、M4 限流、M5 渠道路由与熔断。
 
 ## 来源与当前状态
 
@@ -14,7 +14,9 @@ M2 已接入 MySQL 计价、部门和个人及可选 Key 额度、预扣与结�
 
 M3 已实现乐观锁调额与 `ADJUST` 流水、每日对账任务 `ReconcileJob`（核对可用余额、冻结余额与 PENDING 账单、超时未决账单以及部门与员工当日结算跨级一致性），并接入 Spring Security + JWT 登录及部门预算、本部门员工调额、对账差异查询接口。
 
-M4 对 `/v1/chat/completions` 按 Key 应用 Redis 60 秒滑动窗口，读取 `tokens.rpm_limit` 和 `tokens.tpm_limit`。超限返回 429 和 `Retry-After`，在预扣额度之前结束请求。Redis 不可用时放行并告警，请求继续按 MySQL 额度计费。渠道权重、重试与熔断、其余管理后台接口与前端页面待后续里程碑完成。
+M4 对 `/v1/chat/completions` 按 Key 应用 Redis 60 秒滑动窗口，读取 `tokens.rpm_limit` 和 `tokens.tpm_limit`。超限返回 429 和 `Retry-After`，在预扣额度之前结束请求。Redis 不可用时放行并告警，请求继续按 MySQL 额度计费。
+
+M5 按分组和模型读 `abilities`，优先在最高可用优先级内按权重选路。上游连接故障、超时、429 和 5xx 可换渠道，最多重试两次。每个渠道有独立熔断状态，冷却后放行一次试探。SSE 开始写出后保持原渠道。其余管理接口与前端页面待后续里程碑完成。
 
 ## M2 计费准备
 
@@ -85,6 +87,7 @@ GitHub Actions 配置执行 Java 21 的 `mvn verify`，随后构建 Compose 并�
 - [M2 讲解与验收记录](docs/milestones/M2.md)
 - [M3 讲解与验收记录](docs/milestones/M3.md)
 - [M4 讲解与验收记录](docs/milestones/M4.md)
+- [M5 讲解与验收记录](docs/milestones/M5.md)
 - [设计决策](docs/decisions.md)
 - [58 道自行作答的学习问题](docs/STUDY_GUIDE_AND_INTERVIEW_QA.md)
 
