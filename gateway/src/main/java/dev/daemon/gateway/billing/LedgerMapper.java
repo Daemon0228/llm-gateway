@@ -10,6 +10,18 @@ import java.util.List;
 @Mapper
 public interface LedgerMapper {
     @Update("""
+            UPDATE quota_accounts SET quota=quota+#{delta}, version=version+1
+             WHERE id=#{id} AND version=#{version}
+            """)
+    int adjust(long id, int version, long delta);
+
+    @Insert("""
+            INSERT INTO quota_ledger(account_id,type,delta_available,delta_frozen,balance_after,operator)
+            VALUES(#{id},'ADJUST',#{delta},0,#{balance},#{operator})
+            """)
+    void appendAdjustment(long id, long delta, long balance, String operator);
+
+    @Update("""
             UPDATE quota_accounts SET quota=quota-#{amount}, frozen_quota=frozen_quota+#{amount}
              WHERE id=#{id} AND quota>=#{amount}
             """)
