@@ -18,10 +18,6 @@ public interface ChannelMapper {
             """)
     List<Channel> findCandidates(@Param("group") String group, @Param("model") String model);
 
-    default Channel findSingle(String group, String model) {
-        return findCandidates(group, model).stream().findFirst().orElse(null);
-    }
-
     @Select("""
             SELECT DISTINCT a.model
               FROM abilities a JOIN channels c ON c.id = a.channel_id

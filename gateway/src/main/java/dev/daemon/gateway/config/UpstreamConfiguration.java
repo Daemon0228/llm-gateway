@@ -15,9 +15,11 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 @EnableConfigurationProperties(UpstreamConfiguration.Settings.class)
 public class UpstreamConfiguration {
     @ConfigurationProperties("gateway.upstream")
-    public record Settings(@DefaultValue("3s") Duration connectTimeout, @DefaultValue("30s") Duration requestTimeout) {
+    public record Settings(@DefaultValue("3s") Duration connectTimeout, @DefaultValue("30s") Duration requestTimeout,
+                           @DefaultValue("10s") Duration responseStartTimeout) {
         public Settings {
-            if (connectTimeout.isNegative() || connectTimeout.isZero() || requestTimeout.isNegative() || requestTimeout.isZero()) {
+            if (connectTimeout.isNegative() || connectTimeout.isZero() || requestTimeout.isNegative()
+                    || requestTimeout.isZero() || responseStartTimeout.isNegative() || responseStartTimeout.isZero()) {
                 throw new IllegalArgumentException("Upstream timeouts must be positive");
             }
         }

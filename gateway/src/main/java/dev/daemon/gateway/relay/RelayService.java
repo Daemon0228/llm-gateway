@@ -1,6 +1,5 @@
 package dev.daemon.gateway.relay;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.daemon.gateway.auth.TokenPrincipal;
 import dev.daemon.gateway.billing.ChargeService;
 import dev.daemon.gateway.billing.PriceService;
@@ -8,7 +7,6 @@ import dev.daemon.gateway.config.GatewayException;
 import dev.daemon.gateway.config.OpenAiErrors;
 import dev.daemon.gateway.config.UpstreamConfiguration;
 import dev.daemon.gateway.log.RequestLog;
-import dev.daemon.gateway.mapper.ChannelMapper;
 import dev.daemon.gateway.mapper.RequestLogMapper;
 import dev.daemon.gateway.ratelimit.RateLimiter;
 import jakarta.servlet.http.HttpServletResponse;
@@ -18,16 +16,13 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.TransactionException;
 
-import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.http.HttpTimeoutException;
-import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.LocalDateTime;
-import java.util.Set;
+import java.util.HashSet;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -35,10 +30,10 @@ import java.util.concurrent.TimeUnit;
 @Service
 public class RelayService {
     private static final Logger LOG = LoggerFactory.getLogger(RelayService.class);
-    private final ChannelMapper channels;
-    private final UpstreamClient upstream;
+    private static final int MAX_ATTEMPTS = 3;
+    private final ChannelSelector channels;
+    private final UpstreamRelay upstream;
     private final RequestLogMapper logs;
-    private final ObjectMapper json;
     private final OpenAiErrors errors;
     private final TokenEstimator estimator;
     private final ScheduledExecutorService deadlines;
@@ -48,7 +43,7 @@ public class RelayService {
     private final ChargeService charges;
     private final RateLimiter limiter;
 
-    public RelayService(ChannelMapper channels, UpstreamClient upstream, RequestLogMapper logs, ObjectMapper json,
+    public RelayService(ChannelSelector channels, UpstreamRelay upstream, RequestLogMapper logs,
                         OpenAiErrors errors, TokenEstimator estimator, ScheduledExecutorService deadlines,
                         UpstreamConfiguration.Settings settings, Clock clock, PriceService prices, ChargeService charges,
                         RateLimiter limiter) {
@@ -58,7 +53,6 @@ public class RelayService {
         this.channels = channels;
         this.upstream = upstream;
         this.logs = logs;
-        this.json = json;
         this.errors = errors;
         this.estimator = estimator;
         this.deadlines = deadlines;
@@ -70,11 +64,11 @@ public class RelayService {
                  RelayCancellation cancellation, HttpServletResponse response, OutputStream output) {
         var usage = new RequestUsage(started);
         LocalDateTime createdAt = LocalDateTime.now(clock).minusNanos(System.nanoTime() - started);
-        Long channelId = null;
+        var progress = new Progress();
         int status = 200;
         String errorType = null;
         PriceService.Quote reservation = null;
-        ScheduledFuture<?> deadline = null;
+        boolean interrupted = false;
         try {
             if (!principal.allows(request.model())) {
                 throw new GatewayException(403, "model_not_allowed", "This API key cannot use the requested model");
@@ -88,61 +82,25 @@ public class RelayService {
             }
             charges.reserve(requestId, principal, request.model(), quote.pre());
             reservation = quote;
-            Channel channel = channels.findSingle(principal.groupName(), request.model());
-            if (channel == null) {
-                throw new GatewayException(503, "no_available_channel", "No channel is available for the requested model");
-            }
-            channelId = channel.id();
-            deadline = deadlines.schedule(() -> cancellation.cancel("upstream_timeout"),
-                    settings.requestTimeout().toMillis(), TimeUnit.MILLISECONDS);
-            var result = upstream.open(channel, request, requestId);
-            cancellation.attach(result.body());
-            if (result.statusCode() != 200) {
-                int code = Set.of(400, 401, 403, 429).contains(result.statusCode()) ? result.statusCode() : 502;
-                result.headers().firstValue("Retry-After").filter(value -> value.matches("[0-9]+"))
-                        .ifPresent(value -> response.setHeader("Retry-After", value));
-                throw new GatewayException(code, "upstream_error", "The upstream service rejected or failed the request");
-            }
-            response.setStatus(200);
-            response.setCharacterEncoding(StandardCharsets.UTF_8.name());
-            if (request.stream()) {
-                if (!result.headers().firstValue("Content-Type").orElse("").startsWith("text/event-stream")) {
-                    throw new GatewayException(502, "upstream_protocol", "The upstream service did not return an SSE stream");
-                }
-                response.setContentType("text/event-stream");
-                response.setHeader("X-Accel-Buffering", "no");
-                response.setHeader("Cache-Control", "no-cache");
-                stream(result.body(), usage, output, cancellation);
-            } else {
-                byte[] body = result.body().readAllBytes();
-                try {
-                    var envelope = json.readTree(body);
-                    if (envelope == null || !envelope.path("choices").isArray()) {
-                        throw new IOException();
-                    }
-                    usage.accept(envelope, false);
-                } catch (IOException invalid) {
-                    throw new GatewayException(502, "upstream_protocol", "The upstream service returned an invalid response");
-                }
-                response.setContentType("application/json");
-                write(output, body, cancellation);
-            }
+            relay(principal, request, requestId, cancellation, response, output, usage, progress);
         } catch (GatewayException failure) {
             status = failure.status();
             errorType = failure.code().equals("channel_key_unavailable") ? "channel_key_error" : failure.code();
+            if (failure instanceof UpstreamRelay.Rejected rejected && rejected.retryAfter() != null) {
+                response.setHeader("Retry-After", rejected.retryAfter());
+            }
             respondIfPossible(response, output, failure, cancellation);
         } catch (DataAccessException | TransactionException unavailable) {
             status = 503;
             errorType = "database_unavailable";
             respondIfPossible(response, output, new GatewayException(status, errorType, "Database is unavailable"), cancellation);
-        } catch (IOException | InterruptedException failure) {
-            if (failure instanceof InterruptedException) { Thread.currentThread().interrupt(); }
-            errorType = cancellation.reason() != null ? cancellation.reason()
-                    : failure instanceof HttpTimeoutException ? "upstream_timeout" : "upstream_io";
-            status = errorType.equals("client_abort") ? 499 : 502;
-            respondIfPossible(response, output, new GatewayException(status, errorType, "The model request was interrupted"), cancellation);
+        } catch (InterruptedException failure) {
+            interrupted = true;
+            var error = ioFailure(cancellation, null, failure);
+            status = error.status();
+            errorType = error.code();
+            respondIfPossible(response, output, error, cancellation);
         } finally {
-            if (deadline != null) { deadline.cancel(false); }
             cancellation.close();
             long cost = 0;
             if (reservation != null) {
@@ -162,48 +120,101 @@ public class RelayService {
                     LOG.error("Settlement failed requestId={} cause={}", requestId, failure.getClass().getSimpleName());
                 }
             }
-            var record = new RequestLog(requestId, principal.userId(), principal.tokenId(), channelId, request.model(),
+            var record = new RequestLog(requestId, principal.userId(), principal.tokenId(), progress.channelId, request.model(),
                     request.stream(), usage.prompt(), usage.completion(), usage.cached(), cost, status, errorType,
-                    0, usage.ttft(), RequestUsage.elapsed(started), createdAt);
+                    Math.max(0, progress.attempts - 1), usage.ttft(), RequestUsage.elapsed(started), createdAt);
             try {
                 logs.insert(record);
             } catch (DataAccessException unavailable) {
                 // 响应可能已发出；不在 SSE 末尾拼接另一份错误，也不把日志当作计费凭据。
                 LOG.error("Request log persistence failed; requestId={}", requestId);
+            } finally {
+                if (interrupted) { Thread.currentThread().interrupt(); }
             }
         }
     }
 
-    private void stream(InputStream input, RequestUsage usage, OutputStream output, RelayCancellation cancellation) throws IOException {
-        try (var reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                boolean done = false;
-                if (line.startsWith("data:")) {
-                    String payload = line.substring(5).strip();
-                    done = payload.equals("[DONE]");
-                    if (!done && !payload.isEmpty()) {
-                        try { usage.accept(json.readTree(payload), true); }
-                        catch (IOException invalid) {
-                            throw new GatewayException(502, "upstream_protocol", "The upstream service returned an invalid SSE event");
-                        }
-                    }
-                }
-                write(output, (line + (done ? "\n\n" : "\n")).getBytes(StandardCharsets.UTF_8), cancellation);
-                if (done) { return; }
-            }
-        }
-        throw new IOException("Upstream stream ended without a completion marker");
-    }
-
-    private void write(OutputStream output, byte[] bytes, RelayCancellation cancellation) throws IOException {
+    private void relay(TokenPrincipal principal, ChatRequest request, String requestId, RelayCancellation cancellation,
+                       HttpServletResponse response, OutputStream output, RequestUsage usage, Progress progress)
+            throws InterruptedException {
+        long budget = settings.requestTimeout().toNanos();
+        long began = System.nanoTime();
+        var deadline = deadlines.schedule(() -> cancellation.cancel("upstream_timeout"), budget, TimeUnit.NANOSECONDS);
+        var tried = new HashSet<Long>();
+        GatewayException lastFailure = null;
         try {
-            output.write(bytes);
-            output.flush();
-        } catch (IOException disconnected) {
-            cancellation.cancel("client_abort");
-            throw disconnected;
+            for (int index = 0; index < MAX_ATTEMPTS && cancellation.reason() == null; index++) {
+                var selection = channels.select(principal.groupName(), request.model(), tried);
+                if (selection == null) { break; }
+                tried.add(selection.channel().id());
+                lastFailure = exchange(selection, request, requestId, cancellation, response, output, usage,
+                        progress, began + budget);
+                if (lastFailure == null) { return; }
+            }
+            if (cancellation.reason() != null) { throw ioFailure(cancellation, null, null); }
+            if (lastFailure != null) { throw lastFailure; }
+            throw new GatewayException(503, "no_available_channel", "No channel is available for the requested model");
+        } finally {
+            deadline.cancel(false);
         }
+    }
+
+    private GatewayException exchange(ChannelSelector.Selection selection, ChatRequest request, String requestId,
+                                      RelayCancellation cancellation, HttpServletResponse response, OutputStream output,
+                                      RequestUsage usage, Progress progress, long endsAt)
+            throws InterruptedException {
+        var outcome = CircuitBreaker.Outcome.NEUTRAL;
+        RelayCancellation.Attempt attempt = null;
+        ScheduledFuture<?> timeout = null;
+        try {
+            long remaining = endsAt - System.nanoTime();
+            if (remaining <= 0) {
+                cancellation.cancel("upstream_timeout");
+                throw new IOException("Upstream time budget exhausted");
+            }
+            var active = cancellation.beginAttempt();
+            attempt = active;
+            long allowance = Math.min(remaining, settings.responseStartTimeout().toNanos());
+            timeout = deadlines.schedule(active::timeout, allowance, TimeUnit.NANOSECONDS);
+            var channel = selection.channel();
+            progress.channelId = channel.id();
+            progress.attempts++;
+            upstream.exchange(channel, request, requestId, Duration.ofNanos(allowance), cancellation,
+                    active, response, output, usage);
+            outcome = CircuitBreaker.Outcome.SUCCESS;
+            return null;
+        } catch (IOException | GatewayException failure) {
+            var error = failure instanceof GatewayException gateway ? gateway : ioFailure(cancellation, attempt, failure);
+            boolean retryable = error instanceof UpstreamRelay.Rejected rejected
+                    ? rejected.retryable() : error.status() >= 500;
+            if (attempt != null && retryable && !"client_abort".equals(cancellation.reason())) {
+                outcome = CircuitBreaker.Outcome.FAILURE;
+            }
+            // 一旦尝试写下游，响应可能已有部分字节送出，即使 Servlet 尚未报告提交。
+            if (!retryable || cancellation.reason() != null || response.isCommitted()
+                    || attempt != null && attempt.startedWriting()) {
+                throw error;
+            }
+            return error;
+        } finally {
+            if (timeout != null) { timeout.cancel(false); }
+            if (attempt != null) { cancellation.endAttempt(attempt); }
+            selection.complete(outcome);
+        }
+    }
+
+    private GatewayException ioFailure(RelayCancellation cancellation, RelayCancellation.Attempt attempt, Exception failure) {
+        String reason = cancellation.reason();
+        if (reason == null) {
+            reason = failure instanceof HttpTimeoutException || attempt != null && attempt.timedOut()
+                    ? "upstream_timeout" : "upstream_io";
+        }
+        return new GatewayException(reason.equals("client_abort") ? 499 : 502, reason, "The model request was interrupted");
+    }
+
+    private static final class Progress {
+        private Long channelId;
+        private int attempts;
     }
 
     private void respondIfPossible(HttpServletResponse response, OutputStream output, GatewayException failure,
