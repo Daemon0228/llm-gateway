@@ -49,6 +49,7 @@ public class MockCompletionController {
         }
         Thread.sleep(settings.delayMs());
         if (ThreadLocalRandom.current().nextDouble() < settings.errorRate()) {
+            activity.failed();
             return jsonResponse(503, Map.of("error", Map.of(
                     "message", "Configured mock failure", "type", "server_error", "code", "mock_failure")));
         }
