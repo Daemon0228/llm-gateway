@@ -1,6 +1,6 @@
 # 设计决策
 
-依据设计文档 v0.4 修订原有 7 条 ADR。下文区分已落地的 M0 至 M2 与后续里程碑的设计约束；没有实测的性能和并发效果不作结论。
+依据设计文档 v0.4 修订原有 7 条 ADR。下文区分已落地的 M0 至 M3 与后续里程碑的设计约束；没有实测的性能和并发效果不作结论。
 
 ## ADR-01：用整数微元表示金额
 
@@ -69,3 +69,17 @@ RelayCancellation 用原子引用接管上游 InputStream。下游写入失败�
 ## ADR-14 热点部门与连接等待
 
 首次多人并发测试中 20 个连接全忙，3 秒内未取得连接。保留 20 个连接，将 Hikari 获取连接的等待上限调至 15 秒，复测通过。代价是过载时可能更晚返回 503，MVC 请求总时间还受异步超时约束。该测试只检查账务结果，无法证明单部门吞吐上限。只有后续压测证实热点瓶颈，才考虑部门额度分片，届时还要解决各分片余额分配及汇总问题。
+
+## ADR-15：每日对账采用两阶段只读快照，后续演进为期末快照加增量流水
+
+M3 的 `ReconcileJob` 把“读取核对”与“写入差异”拆成两个独立的短事务。第一阶段开启 `READ ONLY` 事务，在 MySQL 默认的 `REPEATABLE-READ` 下由首条 `SELECT` 建立统一的 MVCC 快照，依次核对可用额度、冻结额度（同时核对流水 `delta_frozen` 汇总与 PENDING 账单 `pre_charged` 汇总）、超过 10 分钟的 `STALE_PENDING` 账单以及部门与所属员工当日 `SETTLE` 结算总额。这样四项查询看到同一时刻的已提交状态，不会把正在并发执行的预扣或结算误报成差异；同时避免直接写 `INSERT INTO reconcile_diffs SELECT ... FROM quota_accounts ...` 在 `REPEATABLE-READ` 下对业务账户和流水表加共享锁阻塞线上请求。
+
+跨级结算检查按 `-(delta_available + delta_frozen)` 汇总 `SETTLE` 流水，而不只汇总 `delta_available`。当一次请求实际消费恰好等于预扣额（`pre == cost`）时，`SETTLE` 流水的 `delta_available` 为 0、`delta_frozen` 为 `-pre`，仅对 `delta_available` 求和会漏计整笔消费。日期区间使用 `[start, end)` 半开范围以命中 `idx_account_time (account_id, created_at)` 索引。
+
+对账任务只向 `reconcile_diffs` 报告差异，绝不自动修改 `quota_accounts` 或补写流水；同一业务日重跑通过唯一键 `(biz_date, account_id, kind)` 幂等更新。第一阶段数据量小，每次对 `quota_ledger` 全量聚合。流水规模增大后全表聚合会变慢，演进方案是每天对账通过后保存各账户的当日期末余额快照，次日只需计算 `今日期末 = 昨日期末快照 + 今日增量流水之和`，避免扫描历史全表。单实例先用 `@Scheduled` 凌晨定时触发，多实例互斥留到第二阶段接入 ShedLock。
+
+## ADR-16：管理接口独立使用 JWT 鉴权，部门调额路径与员工调额对称
+
+对外转发接口 `/v1/*` 继续由 `SkKeyFilter` 校验 `sk-` 令牌哈希；管理接口 `/api/*` 由 Spring Security 与 `JwtAuthenticationFilter` 独立校验 HS256 JWT，拒绝把 `sk-` 令牌用于管理路由。`JWT_SECRET` 仅从环境读取且要求至少 32 字节；未配置时不启用内置默认密钥，调用登录或验签时以 503 拒绝。管理请求流量低，过滤器验签通过后按用户主键复核 `users.status`、`departments.status` 与当前角色，确保禁用账号或回收权限后已签发的令牌立即失效。
+
+设计文档第 5 节将部门接口简写为 `POST/PATCH /api/admin/departments`。落地时创建部门使用 `POST /api/admin/departments`（若带正数初始预算，同一事务写入 `ALLOCATE` 流水以维持对账不变量），调整部门预算使用 `PATCH /api/admin/departments/{id}/quota`，请求体传 `{version, delta}`，与 `PATCH /api/dept/users/{id}/quota` 保持路径与乐观锁语义对称，也为 M7 后续扩展部门基础属性修改预留空间。调额操作人统一取自当前登录的 JWT 身份，不由客户端自报。

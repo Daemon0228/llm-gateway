@@ -1,6 +1,6 @@
 # llm-gateway
 
-这是一个用于学习和简历展示的 Java 后端项目，业务背景是假设的企业内部统一模型服务平台。施工依据是设计文档 v0.4；当前已实现 M0 脚手架、M1 最小转发和 M2 计费，后续功能按 M3–M8 分阶段推进。
+这是一个用于学习和简历展示的 Java 后端项目，业务背景是假设的企业内部统一模型服务平台。施工依据是设计文档 v0.4；当前已实现 M0 脚手架、M1 最小转发、M2 计费和 M3 对账与调额，后续功能按 M4–M8 分阶段推进。
 
 ## 来源与当前状态
 
@@ -10,7 +10,9 @@ M0 由 Codex 建立 Java 21、Spring Boot 3.5.16 的 Maven 双模块工程，引
 
 M1 由 Codex 实现网关 Key 的 SHA-256 鉴权、Redis 60 秒缓存、渠道 Key 的 AES-GCM 加密、`/v1/models`、单渠道普通与 SSE 转发、同步调用日志。官方 OpenAI Java SDK 4.119.0 在集成测试中实际调用网关，再通过网络访问独立的 mock 进程。验证记录见 [M1](docs/milestones/M1.md)。
 
-M2 已接入 MySQL 计价、部门和个人及可选 Key 额度、预扣与结算、超时释放。模型缺价时返回 503，任一级额度不足返回 402。限流、渠道权重、重试与熔断、管理后台也待后续里程碑完成。普通转发保留上游 JSON，流式转发保留 SSE 事件，并请求最终 usage；缺失 usage 时用 jtokkit 估算，在日志中标记。
+M2 已接入 MySQL 计价、部门和个人及可选 Key 额度、预扣与结算、超时释放。模型缺价时返回 503，任一级额度不足返回 402。普通转发保留上游 JSON，流式转发保留 SSE 事件，并请求最终 usage；缺失 usage 时用 jtokkit 估算，在日志中标记。
+
+M3 已实现乐观锁调额与 `ADJUST` 流水、每日对账任务 `ReconcileJob`（核对可用余额、冻结余额与 PENDING 账单、超时未决账单以及部门与员工当日结算跨级一致性），并接入 Spring Security + JWT 登录及部门预算、本部门员工调额、对账差异查询接口。限流、渠道权重、重试与熔断、其余管理后台接口与前端页面待后续里程碑完成。
 
 ## M2 计费准备
 
@@ -28,15 +30,18 @@ mvn -version
 docker info
 ```
 
-测试需要两个只存在于进程环境中的临时值：Base64 编码的 32 字节 `ENCRYPTION_KEY`，以及非空的 `M1_TEST_UPSTREAM_API_KEY`。Windows PowerShell 示例：
+测试需要只存在于进程环境中的临时值：Base64 编码的 32 字节 `ENCRYPTION_KEY`、至少 32 字节的 `JWT_SECRET`，以及非空的 `M1_TEST_UPSTREAM_API_KEY`。Windows PowerShell 示例：
 
 ```powershell
 $random = [Security.Cryptography.RandomNumberGenerator]::Create()
 $encryption = New-Object byte[] 32
+$jwt = New-Object byte[] 32
 $upstream = New-Object byte[] 24
 $random.GetBytes($encryption)
+$random.GetBytes($jwt)
 $random.GetBytes($upstream)
 $env:ENCRYPTION_KEY = [Convert]::ToBase64String($encryption)
+$env:JWT_SECRET = [Convert]::ToBase64String($jwt)
 $env:M1_TEST_UPSTREAM_API_KEY = [Convert]::ToBase64String($upstream)
 $random.Dispose()
 mvn -B -ntp verify
@@ -76,6 +81,7 @@ GitHub Actions 配置执行 Java 21 的 `mvn verify`，随后构建 Compose 并�
 - [M0 讲解与验收记录](docs/milestones/M0.md)
 - [M1 讲解与验收记录](docs/milestones/M1.md)
 - [M2 讲解与验收记录](docs/milestones/M2.md)
+- [M3 讲解与验收记录](docs/milestones/M3.md)
 - [设计决策](docs/decisions.md)
 - [58 道自行作答的学习问题](docs/STUDY_GUIDE_AND_INTERVIEW_QA.md)
 
