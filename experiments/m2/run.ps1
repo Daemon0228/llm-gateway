@@ -19,4 +19,3 @@ $sql = Get-Content -Raw "$dir/deploy/mysql/001_init.sql"
 $sql.Substring($sql.IndexOf('CREATE TABLE')) | Set-Content "$dir/src/test/resources/db/migration/V1__legacy.sql" -Encoding utf8NoBOM
 mvn -B -ntp -f "$dir/pom.xml" '-Dtest=LegacyReserveTest' test
 if ($LASTEXITCODE) { throw 'Legacy experiment failed' }
-
