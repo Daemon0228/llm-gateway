@@ -28,7 +28,8 @@ export async function api<T>(path: string, method = 'GET', body?: unknown): Prom
     unauthorized: '登录已失效，请重新登录。',
     invalid_token: '登录已失效，请重新登录。',
     forbidden: '当前账号没有执行此操作的权限。',
-    quota_version_conflict: '额度已被修改，请使用最新版本号重试。',
+    quota_version_conflict: '额度已被他人修改，请刷新版本号后重试。',
+    department_already_exists: '该部门名称已存在，请换用其他名称。',
     database_unavailable: '数据库暂不可用，请稍后重试。',
     jwt_unavailable: '网关尚未配置管理登录密钥。',
   }
@@ -50,12 +51,33 @@ export function useTask() {
 }
 
 export function cents(value: Money | null | undefined) {
-  if (value === null || value === undefined) return '—'
-  const amount = BigInt(value), magnitude = amount < 0n ? -amount : amount
-  const fraction = String(magnitude % 1000000n).padStart(6, '0').replace(/0+$/, '')
-  return `${amount < 0n ? '−' : ''}¥${(magnitude / 1000000n).toLocaleString('zh-CN')}${fraction ? '.' + fraction.padEnd(2, '0') : '.00'}`
+  if (value === null || value === undefined || value === '') return '-'
+  try {
+    const amount = BigInt(value), magnitude = amount < 0n ? -amount : amount
+    const fraction = String(magnitude % 1000000n).padStart(6, '0').replace(/0+$/, '')
+    return `${amount < 0n ? '−' : ''}¥${(magnitude / 1000000n).toLocaleString('zh-CN')}${fraction ? '.' + fraction.padEnd(2, '0') : '.00'}`
+  } catch {
+    return '-'
+  }
 }
 
-export function time(value: string | null | undefined) { return value ? value.replace('T', ' ').slice(0, 19) : '—' }
+export function signedCents(value: Money | null | undefined) {
+  if (value === null || value === undefined || value === '') return '-'
+  try {
+    const amount = BigInt(value)
+    if (amount > 0n) return '+' + cents(amount.toString())
+    return cents(amount.toString())
+  } catch {
+    return '-'
+  }
+}
+
+export function previewMicro(raw: string) {
+  const trimmed = raw.trim()
+  if (!trimmed || !/^-?\d+$/.test(trimmed)) return ''
+  return `折合 ${cents(trimmed)}`
+}
+
+export function time(value: string | null | undefined) { return value ? value.replace('T', ' ').slice(0, 19) : '-' }
 export function day() { return new Date().toISOString().slice(0, 10) }
 export function list(value: string) { return value.split(/[,，\n]/).map(s => s.trim()).filter(Boolean) }
