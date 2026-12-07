@@ -196,10 +196,16 @@ def exercise(browser, console, gateway, primary, backup, credential, password, s
     calls = run_harness(checkout, directory, gateway, key, env)
     call_ids = [call["gateway_request_id"] for call in calls]
     assert all(re.fullmatch(r"[0-9a-f]{32}", tid) for tid in call_ids)
+
+    def logged_call(request_id):
+        status, page = http(gateway, "/api/logs?requestId=" + request_id, token=employee_jwt)
+        if status != 200 or not page["items"]:
+            return None
+        assert len(page["items"]) == 1
+        return page["items"][0]
+
     for call, cost in zip(calls, (38, 41)):
-        status, body = http(gateway,"/api/logs?requestId="+call["gateway_request_id"],token=employee_jwt)
-        assert status == 200 and len(body["items"]) == 1
-        item = body["items"][0]
+        item = until(lambda: logged_call(call["gateway_request_id"]), 8)
         assert item["cost"] == str(cost) and item["promptTokens"] == call["prompt_tokens"]
         assert item["completionTokens"] == call["completion_tokens"] and item["cachedTokens"] == call["cached_tokens"]
     run_fixture("verify-usage", *call_ids)
@@ -225,8 +231,13 @@ def exercise(browser, console, gateway, primary, backup, credential, password, s
     payload = {"model":MODEL,"max_tokens":5,"messages":[{"role":"user","content":"hello"}]}
     for _ in range(5):
         assert http(gateway,"/v1/chat/completions","POST",key,payload)[0] == 200
-    status, logs = http(gateway,"/api/logs?limit=5",token=employee_jwt)
-    assert status == 200 and any(item["retryCount"] > 0 for item in logs["items"])
+    def fallback_logged():
+        status, page = http(gateway, "/api/logs?limit=5", token=employee_jwt)
+        return (status == 200 and len(page["items"]) == 5
+                and all(item["requestId"] not in call_ids for item in page["items"])
+                and any(item["retryCount"] > 0 for item in page["items"]))
+
+    until(fallback_logged, 8)
     open_tab(admin, "上游渠道")
     admin.get_by_role("button", name="刷新状态").click()
     admin.get_by_role("row").filter(has_text="评测渠道").get_by_text("熔断中").wait_for(timeout=4000)

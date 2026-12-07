@@ -7,7 +7,7 @@ import dev.daemon.gateway.config.GatewayException;
 import dev.daemon.gateway.config.OpenAiErrors;
 import dev.daemon.gateway.config.UpstreamConfiguration;
 import dev.daemon.gateway.log.RequestLog;
-import dev.daemon.gateway.mapper.RequestLogMapper;
+import dev.daemon.gateway.log.RequestLogWriter;
 import dev.daemon.gateway.ratelimit.RateLimiter;
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
@@ -37,7 +37,7 @@ public class RelayService {
     private static final int MAX_ATTEMPTS = 3;
     private final ChannelSelector channels;
     private final UpstreamRelay upstream;
-    private final RequestLogMapper logs;
+    private final RequestLogWriter logs;
     private final OpenAiErrors errors;
     private final TokenEstimator estimator;
     private final ScheduledExecutorService deadlines;
@@ -48,7 +48,7 @@ public class RelayService {
     private final RateLimiter limiter;
     private final Executor completionExecutor;
 
-    public RelayService(ChannelSelector channels, UpstreamRelay upstream, RequestLogMapper logs,
+    public RelayService(ChannelSelector channels, UpstreamRelay upstream, RequestLogWriter logs,
                         OpenAiErrors errors, TokenEstimator estimator, ScheduledExecutorService deadlines,
                         UpstreamConfiguration.Settings settings, Clock clock, PriceService prices, ChargeService charges,
                         RateLimiter limiter, @Qualifier("applicationTaskExecutor") Executor completionExecutor) {
@@ -110,7 +110,7 @@ public class RelayService {
             cancellation.close();
             var completion = new Completion(status, errorType, reservation);
             try {
-                // MVC 会中断流式任务，不能让同一个取消信号关闭结算和写日志使用的 JDBC 连接。
+                // MVC 会中断流式任务，不能让同一个取消信号关闭结算使用的 JDBC 连接。
                 CompletableFuture.runAsync(() -> finish(principal, request, requestId, started, createdAt,
                         usage, progress, completion), completionExecutor).join();
             } catch (RejectedExecutionException shuttingDown) {
@@ -148,12 +148,7 @@ public class RelayService {
         var record = new RequestLog(requestId, principal.userId(), principal.tokenId(), progress.channelId, request.model(),
                 request.stream(), usage.prompt(), usage.completion(), usage.cached(), cost, completion.status(), errorType,
                 Math.max(0, progress.attempts - 1), usage.ttft(), RequestUsage.elapsed(started), createdAt);
-        try {
-            logs.insert(record);
-        } catch (DataAccessException unavailable) {
-            // 日志失败不应回滚已经完成的账务变动。
-            LOG.error("Request log persistence failed; requestId={}", requestId);
-        }
+        logs.enqueue(record);
     }
 
     private void relay(TokenPrincipal principal, ChatRequest request, String requestId, RelayCancellation cancellation,
