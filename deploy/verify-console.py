@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -141,8 +142,8 @@ def run_harness(checkout, directory, gateway, key, env):
     return calls
 
 
-def exercise(browser, console, gateway, primary, backup, credential, password, staff_id, assign, checkout, directory,
-             env, stop_primary, gateway_log):
+def exercise(browser, console, gateway, primary, backup, credential, password, staff_id, run_fixture, checkout,
+             directory, env, stop_primary, gateway_log):
     admin = browser.new_page(viewport={"width": 1440, "height": 940})
     admin.goto(console)
     admin.get_by_role("heading", name="登录管理台").wait_for()
@@ -163,7 +164,7 @@ def exercise(browser, console, gateway, primary, backup, credential, password, s
     assert res.value.status == 201
     department = res.value.json()
     assert department["quota"] == 100000000
-    assign(department["id"])
+    run_fixture(department["id"])
 
     lead = browser.new_page(viewport={"width": 1200, "height": 940})
     lead.goto(console)
@@ -201,6 +202,7 @@ def exercise(browser, console, gateway, primary, backup, credential, password, s
         item = body["items"][0]
         assert item["cost"] == str(cost) and item["promptTokens"] == call["prompt_tokens"]
         assert item["completionTokens"] == call["completion_tokens"] and item["cachedTokens"] == call["cached_tokens"]
+    run_fixture("verify-usage", *call_ids)
 
     open_tab(staff, "调用日志")
     staff.get_by_label("请求 ID").fill(call_ids[0])
@@ -246,13 +248,13 @@ def exercise(browser, console, gateway, primary, backup, credential, password, s
     prior = gateway_log.read_text(encoding="utf-8",errors="replace").count("Reconciliation completed cleanly")
     until(lambda: gateway_log.read_text(encoding="utf-8",errors="replace").count("Reconciliation completed cleanly") > prior, 20)
     open_tab(admin, "对账差异")
-    from datetime import datetime, timedelta, timezone
     date = (datetime.now(timezone.utc)-timedelta(days=1)).date().isoformat()
     admin.get_by_label("业务日期（UTC）").fill(date)
     admin.get_by_role("button", name="查询差异").click()
     admin.get_by_text("所选日期没有已记录的差异。").wait_for()
-    assert http(gateway,"/api/admin/reconcile/diffs?date="+date,token=admin_jwt) == (200, [])
-    print("M7_DEMO_PASS harness_calls=2 harness_cost_micro=79 fallback_calls=5 key_remaining=0 "
+    assert http(gateway,"/api/admin/reconcile/diffs?date="+date,token=admin_jwt) == (
+        200, {"date": date, "diffs": []})
+    print("M7_DEMO_PASS harness_calls=2 settled_bills=2 harness_cost_micro=79 fallback_calls=5 key_remaining=0 "
           "exhausted_status=402 disabled_status=401 reconcile_diffs=0", flush=True)
 
 
@@ -314,8 +316,8 @@ def main():
         seed = [JAVA,"-cp",classpath,"deploy/SeedConsoleDemo.java"]
         staff = subprocess.check_output(seed,cwd=ROOT,env=env,text=True, timeout=20)
         staff_id = int(re.search(r"M7_STAFF_ID=(\d+)",staff)[1])
-        def assign(department):
-            subprocess.run([*seed,str(department)],cwd=ROOT,env=env,check=True, timeout=20)
+        def run_fixture(*args):
+            subprocess.run([*seed, *map(str, args)], cwd=ROOT, env=env, check=True, timeout=20)
 
         primary_log = directory/"primary.log"
         primary = start([JAVA,"-cp",classpath,"dev.daemon.gateway.ConsoleDemoUpstream"],primary_log)
@@ -330,7 +332,7 @@ def main():
         with sync_playwright() as playwright:
             browser=playwright.chromium.launch(channel=args.browser,headless=True)
             exercise(browser,console,gateway,primary_url[0],backup,env["MOCK_UPSTREAM_API_KEY"],
-                     env["M7_DEMO_PASSWORD"],staff_id,assign,checkout,directory,env,
+                     env["M7_DEMO_PASSWORD"],staff_id,run_fixture,checkout,directory,env,
                      lambda:stop(primary),gateway_log)
             browser.close()
     finally:

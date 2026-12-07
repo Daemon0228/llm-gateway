@@ -2,7 +2,7 @@
 
 @layer base {
   :root {
-    font-family: Inter, "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+    font-family: "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
     color: #14243b; background: #f3f6fa; font-synthesis: none;
     --nav: #172741; --nav-text: #d5e2f2; --text: #14243b; --muted: #526780; --line: #dbe3ee;
     --paper: #fff; --accent: #2454c6; --accent-hover: #193e99; --focus: #4172e2;

@@ -11,6 +11,11 @@ class SeedConsoleDemo {
             throw new IllegalArgumentException("The demo must use its isolated local database");
         }
         try (var db = DriverManager.getConnection(url, "gateway", env("DB_PASSWORD"))) {
+            if (args.length == 3 && args[0].equals("verify-usage")) {
+                verifyUsage(db, args[1], 38);
+                verifyUsage(db, args[2], 41);
+                return;
+            }
             db.setAutoCommit(false);
             if (args.length == 0) {
                 long department = insert(db, "INSERT INTO departments(name,account_id) VALUES('演示登录',0)");
@@ -30,6 +35,25 @@ class SeedConsoleDemo {
                 update(db,"UPDATE users SET dept_id=? WHERE username IN ('m7-lead','m7-staff')",department);
             }
             db.commit();
+        }
+    }
+
+    private static void verifyUsage(Connection db, String requestId, long cost) throws Exception {
+        try (var bill = db.prepareStatement("""
+                SELECT b.actual_cost, COUNT(l.id) AS matching_settlements
+                FROM billing_records b
+                LEFT JOIN quota_ledger l ON l.request_id = b.request_id AND l.type = 'SETTLE'
+                     AND -(l.delta_available + l.delta_frozen) = b.actual_cost
+                WHERE b.request_id = ? AND b.status = 2
+                GROUP BY b.request_id, b.actual_cost
+                """)) {
+            bill.setString(1, requestId);
+            try (var record = bill.executeQuery()) {
+                if (!record.next() || record.getLong("actual_cost") != cost
+                        || record.getInt("matching_settlements") != 3) {
+                    throw new IllegalStateException("Harness bill and three settlement entries must match");
+                }
+            }
         }
     }
 
