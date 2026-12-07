@@ -1,5 +1,6 @@
 import http from 'k6/http';
 import { check } from 'k6';
+import exec from 'k6/execution';
 import { Counter } from 'k6/metrics';
 
 const mode = __ENV.LOAD_CASE;
@@ -45,9 +46,12 @@ function validStream(raw) {
     && events.some((event) => event.startsWith('data: {') && validUsage(JSON.parse(event.slice(6)).usage));
 }
 
+const keys = __ENV.LOAD_REQUEST_KEY.split(',');
+
 export default function () {
+  const key = keys[exec.scenario.iterationInTest % keys.length];
   const response = http.post(__ENV.LOAD_BASE_URL + '/v1/chat/completions', body, {
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + __ENV.LOAD_REQUEST_KEY },
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
     redirects: 0,
     timeout: '34s',
   });

@@ -30,12 +30,15 @@ M8 在请求结算后把调用日志放入内存队列，由后台批写 MySQL�
 
 ```powershell
 mvn -B -ntp -pl gateway -am package '-DskipTests'
-python -u loadtest/run.py --k6 $k6Binary --output work/M8-benchmark.json
+python -u loadtest/run.py --k6 $k6Binary --departments 1 --output work/M8-single-dept.json
+python -u loadtest/run.py --k6 $k6Binary --departments 16 --skip-build --output work/M8-16depts.json
 ```
 
 此命令自动构建隔离环境，运行延迟对照、吞吐阶梯、流式并发及 100 并发请求争抢限额。结果包括实际成功 QPS、请求量、P50/P99、活跃流采样和 MySQL 账务核对。复跑细节见 [M8 讲解与验收记录](docs/milestones/M8.md)。
 
-2026-12-07 本地实测中，最高完整通过档为 20 请求/秒，实际成功 19.79 QPS。20 请求/秒的端到端对照中，经过网关增加 P50 63.578 毫秒、P99 199.091 毫秒，P99 未达到 20 毫秒目标。128 VU 流式档全部通过，采样峰值为 14 条活跃上游流。整轮核对 4555 笔已结算账单，超扣、账务差异与日志丢弃均为 0。[实测 JSON](loadtest/results/local-2026-12-07.json)
+2026-12-08 优化合并三级流水写入、模型价格 30 秒缓存、无锁读入队与连接队列后，本机同配置复测结果如下：
+- **单部门极限热点（`--departments 1`）**：所有并发请求争用同一组三级账户行锁，受限于单行串行提交与 WSL2 磁盘刷盘，最高完整通过档为 20 请求/秒（峰值完成 **25.50 QPS**），`rate-20` P99 由 354.680 毫秒降至 **295.061 毫秒**，128 VU 流式活跃上游流峰值由 14 条升至 **34 条**，4758 笔结算账单零差异。[单部门优化前](loadtest/results/local-2026-12-07.json) · [单部门优化后](loadtest/results/local-2026-12-08.json)
+- **16 部门多租户常规负载（`--departments 16`）**：消除单行串行排队、触发 MySQL 组提交后，最高完整通过档由 20 提升 **8 倍至 160 请求/秒**（实际成功 **157.74 QPS**，流式 128 VU 达 **165.50 QPS**、采样活跃流峰值 **87 条**、P50 由 5445.7 毫秒降至 **752.5 毫秒**）。20 请求/秒端到端对照中网关路径增量为 P50 **47.609 毫秒**、P99 **134.600 毫秒**（含预扣与结算两次持久化事务提交，仍高于 PRD 20 毫秒目标）；每笔账单平均行锁等待由 506.1 毫秒降至 **21.1 毫秒**（下降 95.8%）。整轮核对 **25,965 笔已结算账单（129,825 微元）** 与 **26,015 条异步日志**，超扣、账务差异与日志丢弃均为 0。[16 部门实测 JSON](loadtest/results/local-2026-12-08-16depts.json)
 
 ## M2 计费准备
 

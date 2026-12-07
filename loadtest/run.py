@@ -125,12 +125,32 @@ class Bench:
         }, admin)
         employee = login("staff")
 
-        def create(name, quota):
+        def create(name, quota, token=employee):
             return self.api("POST", "/api/tokens", {
                 "name": name, "quota": quota, "rpmLimit": 0, "tpmLimit": 0, "models": [MODEL],
-            }, employee)
+            }, token)
 
-        return create("throughput", 10_000_000), create("quota-boundary", 250)
+        throughput_keys = [create("throughput", 10_000_000)["key"]]
+        for index in range(2, self.args.departments + 1):
+            extra_dept = self.api("POST", "/api/admin/departments",
+                                  {"name": f"Load test {index}", "initialQuota": 10_000_000}, admin)
+            extra_user_id = int(self.sql(f"""
+                INSERT INTO users(username, password_hash, dept_id, role, account_id)
+                SELECT 'm8-staff-{index}', password_hash, {int(extra_dept['id'])}, 1, 0
+                  FROM users WHERE username = 'm7-staff';
+                SET @uid = LAST_INSERT_ID();
+                INSERT INTO quota_accounts(owner_type, owner_id) VALUES (2, @uid);
+                UPDATE users SET account_id = LAST_INSERT_ID() WHERE id = @uid;
+                SELECT @uid;
+                """).strip())
+            self.api("PATCH", f"/api/dept/users/{extra_user_id}/quota",
+                     {"version": 0, "delta": 10_000_000}, admin)
+            extra_token = self.api("POST", "/api/auth/login", {
+                "username": f"m8-staff-{index}", "password": self.env["M7_DEMO_PASSWORD"],
+            })["token"]
+            throughput_keys.append(create(f"throughput-{index}", 10_000_000, extra_token)["key"])
+
+        return {"key": ",".join(throughput_keys)}, create("quota-boundary", 250)
 
     def stage(self, name, base, key, mode, rate=0, vus=0, duration=0):
         if mode == "rate":
@@ -262,7 +282,8 @@ class Bench:
             },
             "workload": {"mockDelayMs": MOCK_DELAY, "mockChunkIntervalMs": STREAM_DELAY, "mockChunks": MOCK_CHUNKS,
                          "secondsPerSample": self.args.seconds, "rates": self.args.rates,
-                         "streamVus": self.args.stream_vus, "costMicro": COST, "departmentCount": 1},
+                         "streamVus": self.args.stream_vus, "costMicro": COST,
+                         "departmentCount": self.args.departments},
             "latencyDeltaMs": {p: round(relay["latencyMs"][p] - baseline["latencyMs"][p], 3)
                                for p in ("med", "p(99)")},
             "stages": stages,
@@ -279,12 +300,13 @@ def main():
     parser.add_argument("--k6", required=True, type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--seconds", type=int, default=20)
+    parser.add_argument("--departments", type=int, default=1)
     parser.add_argument("--rates", nargs="+", type=int, default=[10, 20, 30, 40, 60, 80, 120, 160, 240, 320, 480, 640, 800])
     parser.add_argument("--stream-vus", nargs="+", type=int, default=[16, 32, 64, 128, 256, 512])
     parser.add_argument("--skip-build", action="store_true")
     args = parser.parse_args()
-    if min(args.seconds, *args.rates, *args.stream_vus) <= 0:
-        parser.error("Run duration, rates and VUs must be positive")
+    if min(args.seconds, args.departments, *args.rates, *args.stream_vus) <= 0:
+        parser.error("Run duration, departments, rates and VUs must be positive")
     bench = Bench(args)
     print("M8_RUN", bench.directory, flush=True)
     try:
