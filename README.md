@@ -22,6 +22,21 @@ M6 通过 `integrations/harness/gateway.patch` 给 Coding Agent Harness 提供�
 
 M7 提供 Swagger 和 Vue 3 管理台。平台管理员管理渠道、价格和部门预算，部门负责人调整本部门员工额度，每个用户管理自己的 Key、查看调用日志、额度流水和用量。用真实 Harness 跑完整操作的命令见 [M7 演示](docs/milestones/M7.md#复现)。
 
+M8 在请求结算后把调用日志放入内存队列，由后台批写 MySQL。日志和用量页会短暂延迟，额度与账单仍随同步事务提交。
+
+## 本地 k6 压测
+
+在 PowerShell 仓库根目录准备 JDK 21、Maven、Docker、Python 和 k6。将 `$k6Binary` 设为本机 k6 的路径，运行以下命令。
+
+```powershell
+mvn -B -ntp -pl gateway -am package '-DskipTests'
+python -u loadtest/run.py --k6 $k6Binary --output work/M8-benchmark.json
+```
+
+此命令自动构建隔离环境，运行延迟对照、吞吐阶梯、流式并发及 100 并发请求争抢限额。结果包括实际成功 QPS、请求量、P50/P99、活跃流采样和 MySQL 账务核对。复跑细节见 [M8 讲解与验收记录](docs/milestones/M8.md)。
+
+2026-12-07 本地实测中，最高完整通过档为 20 请求/秒，实际成功 19.79 QPS。20 请求/秒的端到端对照中，经过网关增加 P50 63.578 毫秒、P99 199.091 毫秒，P99 未达到 20 毫秒目标。128 VU 流式档全部通过，采样峰值为 14 条活跃上游流。整轮核对 4555 笔已结算账单，超扣、账务差异与日志丢弃均为 0。[实测 JSON](loadtest/results/local-2026-12-07.json)
+
 ## M2 计费准备
 
 有权使用的模型需要在 model_prices 中配置每百万 Token 的微元价格，部门和个人需要有预算。Key 可以不绑定独立账户。各次初始预算分配和 ALLOCATE 流水一起提交。平台管理员可在管理台配置价格和部门预算。开发库启动时只执行建表迁移，账号需要预置。
@@ -106,7 +121,8 @@ GitHub Actions 配置执行 Java 21 的 `mvn verify`，随后构建 Compose 并�
 - [M5 讲解与验收记录](docs/milestones/M5.md)
 - [M6 讲解与验收记录](docs/milestones/M6.md)
 - [M7 讲解与验收记录](docs/milestones/M7.md)
+- [M8 讲解与验收记录](docs/milestones/M8.md)
 - [设计决策](docs/decisions.md)
 - [58 道自行作答的学习问题](docs/STUDY_GUIDE_AND_INTERVIEW_QA.md)
 
-只将实际运行结果写入验收记录。已做账务并发正确性实验，尚未执行吞吐量压测，没有 QPS、P99、并发流式连接数结论。
+每次运行的吞吐、延迟、流式并发和对账结论与测试环境一同记录。
