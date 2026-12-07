@@ -1,5 +1,7 @@
 package dev.daemon.gateway.admin;
 
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+
 import dev.daemon.gateway.billing.ReconcileDiff;
 import dev.daemon.gateway.billing.ReconcileMapper;
 import dev.daemon.gateway.config.GatewayException;
@@ -13,6 +15,7 @@ import java.time.format.DateTimeParseException;
 import java.util.List;
 
 @RestController
+@SecurityRequirement(name="managementJwt")
 public class AdminReconcileController {
     private final ReconcileMapper reconcileMapper;
     private final Clock clock;

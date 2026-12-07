@@ -3,6 +3,9 @@ gateway:
     default-max-tokens: 1024
     model-max-tokens: {}
 spring:
+  jackson:
+    deserialization:
+      accept-float-as-int: false
   application:
     name: llm-gateway
   main:
@@ -56,3 +59,5 @@ management:
   endpoint:
     health:
       show-details: never
+springdoc:
+  paths-to-match: /api/**

@@ -12,12 +12,13 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 import java.util.random.RandomGenerator;
 
 @Component
 @EnableConfigurationProperties(RoutingSettings.class)
-final class ChannelSelector {
+public final class ChannelSelector {
     private static final long CACHE_TTL = Duration.ofSeconds(30).toNanos();
 
     record Selection(Channel channel, CircuitBreaker breaker, CircuitBreaker.Permit permit) {
@@ -25,13 +26,14 @@ final class ChannelSelector {
     }
 
     private record Route(String group, String model) { }
-    private record Candidates(long loadedAt, List<Channel> channels) { }
+    private record Candidates(long loadedAt, long revision, List<Channel> channels) { }
 
     private final ChannelMapper mapper;
     private final RoutingSettings settings;
     private final LongSupplier time;
     private final ConcurrentHashMap<Route, Candidates> routes = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, CircuitBreaker> breakers = new ConcurrentHashMap<>();
+    private final AtomicLong revision = new AtomicLong();
 
     @Autowired
     ChannelSelector(ChannelMapper mapper, RoutingSettings settings) {
@@ -82,14 +84,27 @@ final class ChannelSelector {
 
     private List<Channel> candidates(Route route) {
         long now = time.getAsLong();
+        long snapshot = revision.get();
         var entry = routes.get(route);
-        if (entry != null && now - entry.loadedAt() < CACHE_TTL) {
+        if (entry != null && entry.revision() == snapshot && now - entry.loadedAt() < CACHE_TTL) {
             return entry.channels();
         }
         // 查询放在 Map 的同步操作外面，避免持着 Map 锁等待数据库。
         var rows = List.copyOf(mapper.findCandidates(route.group(), route.model()));
-        routes.put(route, new Candidates(now, rows));
+        routes.put(route, new Candidates(now, snapshot, rows));
         return rows;
+    }
+
+    public String circuitState(long channelId) {
+        var breaker = breakers.get(channelId);
+        return breaker == null ? "CLOSED" : breaker.state().name();
+    }
+
+    public void configurationChanged(long channelId) {
+        // 带修订号的快照也能挡住修改提交前已发出、提交后才返回的旧查询。
+        revision.incrementAndGet();
+        routes.clear();
+        breakers.remove(channelId);
     }
 
     @Scheduled(fixedDelay = 30000)

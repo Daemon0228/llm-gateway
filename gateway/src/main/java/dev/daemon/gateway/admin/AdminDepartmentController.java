@@ -2,6 +2,7 @@ package dev.daemon.gateway.admin;
 
 import dev.daemon.gateway.auth.AdminPrincipal;
 import dev.daemon.gateway.mapper.DepartmentMapper;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -12,6 +13,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
+@SecurityRequirement(name="managementJwt")
 public class AdminDepartmentController {
     private final DepartmentService service;
 
@@ -41,4 +43,13 @@ public class AdminDepartmentController {
 
     public record CreateDepartmentRequest(String name, Long initialQuota) { }
     public record QuotaAdjustRequest(Integer version, Long delta) { }
+
+    @PatchMapping("/api/admin/departments")
+    public DepartmentMapper.QuotaAccountView adjust(@RequestBody DepartmentQuota body,
+                                                     @AuthenticationPrincipal AdminPrincipal principal) {
+        if (body.id() == null || body.id() <= 0) { throw AdminInput.invalid("Department id is required"); }
+        return service.adjustDepartmentQuota(body.id(), body.version(), body.delta(), principal.username());
+    }
+
+    public record DepartmentQuota(Long id, Integer version, Long delta) { }
 }

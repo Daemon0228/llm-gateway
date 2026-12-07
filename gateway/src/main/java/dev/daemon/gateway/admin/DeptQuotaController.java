@@ -1,5 +1,7 @@
 package dev.daemon.gateway.admin;
 
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+
 import dev.daemon.gateway.auth.AdminPrincipal;
 import dev.daemon.gateway.mapper.DepartmentMapper;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -9,6 +11,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
+@SecurityRequirement(name="managementJwt")
 public class DeptQuotaController {
     private final DepartmentService service;
 

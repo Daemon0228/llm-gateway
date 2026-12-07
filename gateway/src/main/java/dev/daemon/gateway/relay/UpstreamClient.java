@@ -35,7 +35,7 @@ public class UpstreamClient {
         return http.send(upstream, HttpResponse.BodyHandlers.ofInputStream());
     }
 
-    private URI completionsUri(String baseUrl) {
+    public static URI completionsUri(String baseUrl) {
         try {
             String base = baseUrl.replaceAll("/+$", "");
             URI uri = URI.create(base.endsWith("/chat/completions") ? base
