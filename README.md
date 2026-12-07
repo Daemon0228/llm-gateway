@@ -16,13 +16,15 @@ M3 已实现乐观锁调额与 `ADJUST` 流水、每日对账任务 `ReconcileJo
 
 M4 对 `/v1/chat/completions` 按 Key 应用 Redis 60 秒滑动窗口，读取 `tokens.rpm_limit` 和 `tokens.tpm_limit`。超限返回 429 和 `Retry-After`，在预扣额度之前结束请求。Redis 不可用时放行并告警，请求继续按 MySQL 额度计费。
 
-M5 按分组和模型读 `abilities`，优先在最高可用优先级内按权重选路。上游连接故障、超时、429 和 5xx 可换渠道，最多重试两次。每个渠道有独立熔断状态，冷却后放行一次试探。SSE 开始写出后保持原渠道。其余管理接口与前端页面待后续里程碑完成。
+M5 按分组和模型读 `abilities`，优先在最高可用优先级内按权重选路。上游连接故障、超时、429 和 5xx 可换渠道，最多重试两次。每个渠道有独立熔断状态，冷却后放行一次试探。SSE 开始写出后保持原渠道。
 
 M6 通过 `integrations/harness/gateway.patch` 给 Coding Agent Harness 提供流式工具调用、网关请求 ID 和按 `Retry-After` 重试。按 [M6 验收命令](docs/milestones/M6.md#复现) 在独立副本运行原项目的评测，使用 MySQL 日志、账单和流水逐笔核对。
 
+M7 提供 Swagger 和 Vue 3 管理台。平台管理员管理渠道、价格和部门预算，部门负责人调整本部门员工额度，每个用户管理自己的 Key、查看调用日志、额度流水和用量。用真实 Harness 跑完整操作的命令见 [M7 演示](docs/milestones/M7.md#复现)。
+
 ## M2 计费准备
 
-有权使用的模型需要在 model_prices 中配置每百万 Token 的微元价格，部门和个人需要有预算。Key 可以不绑定独立账户。测试通过一次性容器准备数据，各次预算分配和 ALLOCATE 流水一起提交。开发库不会自动添加用户、价格或预算，管理接口在后续里程碑实现。
+有权使用的模型需要在 model_prices 中配置每百万 Token 的微元价格，部门和个人需要有预算。Key 可以不绑定独立账户。各次初始预算分配和 ALLOCATE 流水一起提交。平台管理员可在管理台配置价格和部门预算。开发库启动时只执行建表迁移，账号需要预置。
 
 没有指定输出上限时，预扣读取 gateway.billing.model-max-tokens 中对应模型的值，缺省取 gateway.billing.default-max-tokens（1024）。这项配置只用于预估，实际费用按返回用量计算。超出预扣仍按实扣款。中途断开且没有最终用量时，按已收到内容估算。每分钟扫描超过十分钟的待结算账单并全额退回，原因及代价见 [M2 学习说明](docs/milestones/M2.md)。
 
@@ -68,9 +70,21 @@ mvn -B -ntp -pl gateway -am test-compile failsafe:integration-test failsafe:veri
 docker compose ps
 ```
 
-初始化脚本生成只保存在本地 `.env` 的数据库口令，不打印口令；已有 `.env` 时跳过初始化命令。M1 在使用渠道密文时读取进程环境中的 `ENCRYPTION_KEY`；未设置或密文无效时返回 503，不使用默认密钥。Key 和渠道管理接口尚未实现，SDK 验收通过一次性测试夹具准备账户、Key 哈希和加密渠道，不向开发数据库自动写入演示账户。
+初始化脚本生成只保存在本地 `.env` 的数据库口令，已有 `.env` 时跳过初始化命令。使用渠道密文需要从进程环境设置 `ENCRYPTION_KEY`，管理台登录还需要 `JWT_SECRET`。SDK 验收在一次性容器内准备账号、Key 哈希和加密渠道。
 
 默认访问地址：[网关健康检查](http://localhost:18080/actuator/health)、[mock 健康检查](http://localhost:18081/actuator/health)。MySQL 和 Redis 分别绑定本机 13306、16379，避免占用常见的本地服务端口。端口可通过 `.env` 修改。表只由网关启动时的 Flyway 迁移创建。
+
+启动管理台时启用 Compose 的 `console` profile。
+
+```sh
+docker compose --profile console up --build --detach
+```
+
+管理台默认绑定本机 18082，可用 `CONSOLE_PORT` 修改。Swagger 可从管理台的 API 文档入口访问，也可直接通过网关访问。浏览器按部署地址请求同源管理 API。使用预置账号登录，或者按 M7 文档在隔离环境演示。
+
+- [管理台](http://localhost:18082/)
+- [Swagger UI](http://localhost:18080/swagger-ui/index.html)
+- [OpenAPI JSON](http://localhost:18080/v3/api-docs)
 
 mock 提供 `POST /v1/chat/completions`，支持 JSON、SSE、可配置延迟、错误率和分片间隔。`MOCK_DELAY_MS` 默认 200，`MOCK_ERROR_RATE` 默认 0，`MOCK_STREAM_INTERVAL_MS` 默认 20，`MOCK_STREAM_CHUNKS` 默认 5。`MOCK_OMIT_USAGE` 可模拟缺失用量；独立测试进程通过环境变量 `MOCK_UPSTREAM_API_KEY` 要求鉴权。默认 usage 是合成数据：3 个输入、5 个输出，用于可复现测试，不代表真实模型分词。mock 健康检查的 `components.streams.details` 返回活跃、正常完成与断开流计数。
 
@@ -91,6 +105,7 @@ GitHub Actions 配置执行 Java 21 的 `mvn verify`，随后构建 Compose 并�
 - [M4 讲解与验收记录](docs/milestones/M4.md)
 - [M5 讲解与验收记录](docs/milestones/M5.md)
 - [M6 讲解与验收记录](docs/milestones/M6.md)
+- [M7 讲解与验收记录](docs/milestones/M7.md)
 - [设计决策](docs/decisions.md)
 - [58 道自行作答的学习问题](docs/STUDY_GUIDE_AND_INTERVIEW_QA.md)
 

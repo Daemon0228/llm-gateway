@@ -97,3 +97,11 @@ M3 的 `ReconcileJob` 把“读取核对”与“写入差异”拆成两个独�
 Harness 在网关模式中关闭 SDK 的通用重试，只针对给出有效等待时间的 HTTP 429 按 `Retry-After` 重试。M5 负责同一个网关请求内部的渠道故障切换。客户端主动再次发出请求会生成新的请求 ID，超时、连接中断或 5xx 之后的费用状态可能不明。Harness 成功调用的轨迹记录网关请求 ID，用它连接 `request_logs` 和 `billing_records`，核对 usage 与实扣费用。
 
 适配保存在补丁中。显式验收命令对固定 Harness 版本应用补丁，使用真实 Harness 的原评测脚本、确定性本地上游和 Testcontainers 数据库。默认 Maven 回归无需额外的 Python 仓库。明确指定完整模式时，Maven 会把两个系统的接入用例一起运行。实验范围见 [M6](milestones/M6.md)。
+
+## ADR-18 管理台使用同源部署与按主体授权
+
+Vue 3 管理台通过 Vite 构建静态资源，Compose 的可选 `console` profile 使用 Nginx 同源代理。浏览器中的 JWT 只存于页面内存，刷新时重新登录。管理权限由网关重新确认当前角色，侧栏只是按角色展示可操作入口。Swagger 由 Springdoc 根据管理 Controller 生成，管理写请求仍走原有 JWT 过滤器。依赖兼容范围见 [Springdoc v2 FAQ](https://springdoc.org/v2/faq.html)。
+
+运营修改和鉴权读取共享已有业务表。创建 Key 时只保存 SHA-256 哈希和展示前缀，明文只出现在创建响应。禁用或调整 Key 时先提交数据库事务，再删 Redis 缓存，使用哈希分段锁串行化同一进程的缓存未命中回填。Redis 删除失败时，在当前实例临时跳过该哈希的缓存，直到原条目自然过期。渠道和能力配置同一事务提交，提交后提升路由快照版本并重置被修改渠道的熔断器。
+
+日志和流水按时间和 ID 倒序取下一页，记录范围由登录主体限定。部门流水透过本人请求 ID 关联到调用日志，避免同部门成员查看彼此的调用。账务金额仍为 Java `long` 微元，M7 的新增金额响应使用十进制字符串供 JavaScript 精确显示。部门调额增加设计文档中的 `PATCH /api/admin/departments` 入口，和 M3 路径调用同一个调额服务。验收与故障说明见 [M7](milestones/M7.md)。
