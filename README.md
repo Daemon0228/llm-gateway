@@ -1,6 +1,6 @@
 # llm-gateway
 
-这是一个用于学习和简历展示的 Java 后端项目，业务背景是假设的企业内部统一模型服务平台。施工依据是设计文档 v0.4。当前已实现 M0 脚手架、M1 最小转发、M2 计费、M3 对账与调额、M4 限流、M5 渠道路由与熔断。
+这是一个用于学习和简历展示的 Java 后端项目，业务背景是假设的企业内部统一模型服务平台。施工依据是设计文档 v0.4。当前已实现 M0 至 M6，覆盖基础设施、转发、计费、对账、限流、渠道容错和 Harness 接入。
 
 ## 来源与当前状态
 
@@ -17,6 +17,8 @@ M3 已实现乐观锁调额与 `ADJUST` 流水、每日对账任务 `ReconcileJo
 M4 对 `/v1/chat/completions` 按 Key 应用 Redis 60 秒滑动窗口，读取 `tokens.rpm_limit` 和 `tokens.tpm_limit`。超限返回 429 和 `Retry-After`，在预扣额度之前结束请求。Redis 不可用时放行并告警，请求继续按 MySQL 额度计费。
 
 M5 按分组和模型读 `abilities`，优先在最高可用优先级内按权重选路。上游连接故障、超时、429 和 5xx 可换渠道，最多重试两次。每个渠道有独立熔断状态，冷却后放行一次试探。SSE 开始写出后保持原渠道。其余管理接口与前端页面待后续里程碑完成。
+
+M6 通过 `integrations/harness/gateway.patch` 给 Coding Agent Harness 提供流式工具调用、网关请求 ID 和按 `Retry-After` 重试。按 [M6 验收命令](docs/milestones/M6.md#复现) 在独立副本运行原项目的评测，使用 MySQL 日志、账单和流水逐笔核对。
 
 ## M2 计费准备
 
@@ -88,6 +90,7 @@ GitHub Actions 配置执行 Java 21 的 `mvn verify`，随后构建 Compose 并�
 - [M3 讲解与验收记录](docs/milestones/M3.md)
 - [M4 讲解与验收记录](docs/milestones/M4.md)
 - [M5 讲解与验收记录](docs/milestones/M5.md)
+- [M6 讲解与验收记录](docs/milestones/M6.md)
 - [设计决策](docs/decisions.md)
 - [58 道自行作答的学习问题](docs/STUDY_GUIDE_AND_INTERVIEW_QA.md)
 

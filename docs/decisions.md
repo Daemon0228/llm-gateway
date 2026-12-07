@@ -1,6 +1,6 @@
 # 设计决策
 
-依据设计文档 v0.4 修订原有 7 条 ADR。下文区分已落地的 M0 至 M5 与后续里程碑的设计约束；没有实测的性能和并发效果不作结论。
+依据设计文档 v0.4 修订原有 7 条 ADR。下文区分已落地的 M0 至 M6 与后续里程碑的设计约束；没有实测的性能和并发效果不作结论。
 
 ## ADR-01：用整数微元表示金额
 
@@ -91,3 +91,9 @@ M3 的 `ReconcileJob` 把“读取核对”与“写入差异”拆成两个独�
 对外转发接口 `/v1/*` 继续由 `SkKeyFilter` 校验 `sk-` 令牌哈希；管理接口 `/api/*` 由 Spring Security 与 `JwtAuthenticationFilter` 独立校验 HS256 JWT，拒绝把 `sk-` 令牌用于管理路由。`JWT_SECRET` 仅从环境读取且要求至少 32 字节；未配置时不启用内置默认密钥，调用登录或验签时以 503 拒绝。管理请求流量低，过滤器验签通过后按用户主键复核 `users.status`、`departments.status` 与当前角色，确保禁用账号或回收权限后已签发的令牌立即失效。
 
 设计文档第 5 节将部门接口简写为 `POST/PATCH /api/admin/departments`。落地时创建部门使用 `POST /api/admin/departments`（若带正数初始预算，同一事务写入 `ALLOCATE` 流水以维持对账不变量），调整部门预算使用 `PATCH /api/admin/departments/{id}/quota`，请求体传 `{version, delta}`，与 `PATCH /api/dept/users/{id}/quota` 保持路径与乐观锁语义对称，也为 M7 后续扩展部门基础属性修改预留空间。调额操作人统一取自当前登录的 JWT 身份，不由客户端自报。
+
+## ADR-17 Harness 的 429 重试与按请求核账
+
+Harness 在网关模式中关闭 SDK 的通用重试，只针对给出有效等待时间的 HTTP 429 按 `Retry-After` 重试。M5 负责同一个网关请求内部的渠道故障切换。客户端主动再次发出请求会生成新的请求 ID，超时、连接中断或 5xx 之后的费用状态可能不明。Harness 成功调用的轨迹记录网关请求 ID，用它连接 `request_logs` 和 `billing_records`，核对 usage 与实扣费用。
+
+适配保存在补丁中。显式验收命令对固定 Harness 版本应用补丁，使用真实 Harness 的原评测脚本、确定性本地上游和 Testcontainers 数据库。默认 Maven 回归无需额外的 Python 仓库。明确指定完整模式时，Maven 会把两个系统的接入用例一起运行。实验范围见 [M6](milestones/M6.md)。
