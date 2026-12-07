@@ -1,0 +1,135 @@
+diff --git a/harness/llm.py b/harness/llm.py
+--- a/harness/llm.py
++++ b/harness/llm.py
+@@ -4,10 +4,11 @@
+ import os
+ import threading
+ import time
++from contextlib import ExitStack, contextmanager
+ from dataclasses import dataclass, field
+ 
+ from dotenv import load_dotenv
+-from openai import OpenAI
++from openai import OpenAI, RateLimitError
+ 
+ load_dotenv()
+ 
+@@ -28,8 +29,14 @@
+ 
+ class LLM:
+     def __init__(self, model: str | None = None, temperature: float = 0.0):
++        self.gateway = os.getenv("LLM_GATEWAY_MODE") == "1"
++        self.stream = os.getenv("LLM_STREAM") == "1"
++        self.max_tokens = int(os.environ["LLM_MAX_TOKENS"]) if os.getenv("LLM_MAX_TOKENS") else None
++        if self.max_tokens is not None and self.max_tokens <= 0:
++            raise ValueError("LLM_MAX_TOKENS must be positive")
++        # 网关内部已有渠道重试，客户端只重试明确返回的 429，避免在结果不明时重复计费。
+         self.client = OpenAI(base_url=os.environ["LLM_BASE_URL"], api_key=os.environ["LLM_API_KEY"],
+-                             timeout=150, max_retries=6)  # 中转站高峰排队严重，超时多重试几次
++                             timeout=150, max_retries=0 if self.gateway else 6)
+         self.model = model or os.environ["LLM_MODEL"]
+         self.temperature = temperature
+         self.extra_body = {"thinking": {"type": "disabled"}} if os.getenv("LLM_THINKING", "disabled") == "disabled" else {}
+@@ -40,19 +47,90 @@
+         kwargs = dict(model=self.model, messages=messages, temperature=self.temperature, extra_body=self.extra_body)
+         if tools:
+             kwargs["tools"] = tools
++        if self.max_tokens is not None:
++            kwargs["max_tokens"] = self.max_tokens
++        if self.stream:
++            kwargs.update(stream=True, stream_options={"include_usage": True})
+         t0 = time.perf_counter()
+-        resp = self.client.chat.completions.create(**kwargs)
+-        latency = time.perf_counter() - t0
+-        msg = resp.choices[0].message
+-        calls = [ToolCall(tc.id, tc.function.name, tc.function.arguments or "{}") for tc in (msg.tool_calls or [])]
+-        u = resp.usage
+-        usage = {}
+-        if u:
+-            details = getattr(u, "prompt_tokens_details", None)
+-            usage = {"prompt_tokens": u.prompt_tokens, "completion_tokens": u.completion_tokens,
+-                     "cached_tokens": getattr(details, "cached_tokens", 0) or 0}
+-        usage["latency"] = round(latency, 2)
+-        return LLMReply(msg.content, calls, usage)
++        retries = []
++        with self._response(kwargs, retries) as response:
++            result = response.parse()
++            if self.stream:
++                content, calls, raw_usage = self._read_stream(result)
++            else:
++                msg = result.choices[0].message
++                content = msg.content
++                calls = [ToolCall(tc.id, tc.function.name, tc.function.arguments or "{}")
++                         for tc in (msg.tool_calls or [])]
++                raw_usage = result.usage
++            request_id = response.headers.get("x-request-id")
++        if self.gateway and raw_usage is None:
++            raise ValueError("Gateway response ended without usage")
++        usage = self._usage(raw_usage)
++        if self.gateway and request_id:
++            usage["gateway_request_id"] = request_id
++        if retries:
++            usage["gateway_retries"] = retries
++        usage["latency"] = round(time.perf_counter() - t0, 2)
++        return LLMReply(content, calls, usage)
++
++    @contextmanager
++    def _response(self, kwargs, retries):
++        for attempt in range(3):
++            with ExitStack() as stack:
++                try:
++                    response = stack.enter_context(
++                        self.client.chat.completions.with_streaming_response.create(**kwargs))
++                except RateLimitError as error:
++                    value = error.response.headers.get("retry-after", "")
++                    if (not self.gateway or attempt == 2 or len(value) > 2 or not value.isascii()
++                            or not value.isdecimal() or int(value) > 60):
++                        raise
++                    seconds = int(value)
++                    started = time.monotonic_ns()
++                    time.sleep(seconds)
++                    retries.append({"status": 429, "request_id": error.response.headers.get("x-request-id"),
++                                    "retry_after_seconds": seconds,
++                                    "waited_ms": (time.monotonic_ns() - started) // 1_000_000})
++                else:
++                    # 只有打开响应时能重试；已开始读取的流不能重新发起同一个模型调用。
++                    yield response
++                    return
++
++    @staticmethod
++    def _read_stream(stream):
++        text = []
++        calls = {}
++        usage = None
++        finished = False
++        for chunk in stream:
++            if chunk.usage is not None:
++                usage = chunk.usage
++            for choice in chunk.choices:
++                finished = finished or choice.finish_reason is not None
++                if choice.delta.content is not None:
++                    text.append(choice.delta.content)
++                for fragment in choice.delta.tool_calls or []:
++                    call = calls.setdefault(fragment.index, ToolCall("", "", ""))
++                    if fragment.id:
++                        call.id = fragment.id
++                    if fragment.function:
++                        call.name += fragment.function.name or ""
++                        call.arguments += fragment.function.arguments or ""
++        if not finished or any(not call.id or not call.name for call in calls.values()):
++            raise ValueError("Incomplete chat completion stream")
++        return ("".join(text) if text else None), [calls[i] for i in sorted(calls)], usage
++
++    @staticmethod
++    def _usage(raw):
++        if raw is None:
++            return {}
++        details = getattr(raw, "prompt_tokens_details", None)
++        cached = getattr(details, "cached_tokens", None)
++        if cached is None:
++            cached = getattr(raw, "prompt_cache_hit_tokens", 0)
++        return {"prompt_tokens": raw.prompt_tokens, "completion_tokens": raw.completion_tokens,
++                "cached_tokens": cached or 0}
+ 
+ 
+ class UsageMeter:
