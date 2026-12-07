@@ -2,9 +2,11 @@ package dev.daemon.gateway.billing;
 
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
+import java.util.Collection;
 import java.util.List;
 
 @Mapper
@@ -43,9 +45,30 @@ public interface LedgerMapper {
             """)
     void append(long id, String requestId, String type, long available, long frozen, long balance);
 
-    @Select("""
-            SELECT account_id FROM quota_ledger
-             WHERE request_id=#{requestId} AND type='RESERVE' ORDER BY account_id
+    @Insert("""
+            <script>
+            INSERT INTO quota_ledger(account_id,request_id,type,delta_available,delta_frozen,balance_after)
+            SELECT id,#{requestId},#{type},#{available},#{frozen},quota
+              FROM quota_accounts
+             WHERE id IN
+            <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+             ORDER BY id
+            </script>
             """)
-    List<Long> reservedAccounts(String requestId);
+    int appendAll(@Param("ids") Collection<Long> ids,
+                  @Param("requestId") String requestId,
+                  @Param("type") String type,
+                  @Param("available") long available,
+                  @Param("frozen") long frozen);
+
+    @Select("""
+            SELECT l.account_id, b.pre_charged
+              FROM billing_records b
+              JOIN quota_ledger l ON l.request_id=b.request_id AND l.type='RESERVE'
+             WHERE b.request_id=#{requestId}
+             ORDER BY l.account_id
+            """)
+    List<ReservedAccount> reservedSlice(String requestId);
+
+    record ReservedAccount(long accountId, long preCharged) { }
 }

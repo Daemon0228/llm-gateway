@@ -1,5 +1,6 @@
 package dev.daemon.gateway.admin;
 
+import dev.daemon.gateway.billing.PriceService;
 import dev.daemon.gateway.mapper.PriceAdminMapper;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import org.springframework.web.bind.annotation.*;
@@ -11,7 +12,12 @@ import java.util.List;
 @SecurityRequirement(name="managementJwt")
 public class PriceAdminController {
     private final PriceAdminMapper mapper;
-    public PriceAdminController(PriceAdminMapper mapper) { this.mapper = mapper; }
+    private final PriceService prices;
+
+    public PriceAdminController(PriceAdminMapper mapper, PriceService prices) {
+        this.mapper = mapper;
+        this.prices = prices;
+    }
 
     @GetMapping
     public List<PriceAdminMapper.View> list() { return mapper.list(); }
@@ -25,6 +31,7 @@ public class PriceAdminController {
             throw AdminInput.invalid("Provide non-negative integer model prices");
         }
         mapper.save(model, input.inputPrice(), input.outputPrice(), input.cachedInputPrice());
+        prices.invalidate(model);
         return mapper.find(model);
     }
 

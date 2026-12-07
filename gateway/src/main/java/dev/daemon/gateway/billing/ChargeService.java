@@ -7,6 +7,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
 import java.util.Map;
 import java.util.TreeMap;
 
@@ -33,8 +34,9 @@ public class ChargeService {
             }
         }
         bills.pending(requestId, principal, model, pre);
-        for (long id : accounts.keySet()) {
-            ledger.append(id, requestId, "RESERVE", -pre, pre, ledger.balance(id));
+        // 已持有全部参与账户的主键行锁，单条 INSERT...SELECT 同时读取本事务最新余额并写完三级流水，缩短热点锁持有窗口。
+        if (ledger.appendAll(accounts.keySet(), requestId, "RESERVE", -pre, pre) != accounts.size()) {
+            throw new IllegalStateException("Incomplete reservation ledger");
         }
     }
 
@@ -63,16 +65,23 @@ public class ChargeService {
 
     private boolean finish(String requestId, long cost, boolean refund) {
         if (bills.finish(requestId, refund ? 3 : 2, cost) == 0) { return false; }
-        long pre = bills.preCharged(requestId);
-        // Key 限额可能在请求期间改变，补偿也必须回到当初冻结的账户。
-        var ids = ledger.reservedAccounts(requestId);
-        if (ids.size() < 2 || ids.size() > 3) { throw new IllegalStateException("Invalid reservation ledger"); }
+        // Key 限额可能在请求期间改变，补偿也必须回到当初冻结的账户；一次联查同时取回预扣额与升序账户列表。
+        var reserved = ledger.reservedSlice(requestId);
+        if (reserved.size() < 2 || reserved.size() > 3) {
+            throw new IllegalStateException("Invalid reservation ledger");
+        }
+        long pre = reserved.getFirst().preCharged();
         long delta = pre - cost;
-        for (long id : ids) {
+        var ids = new ArrayList<Long>(reserved.size());
+        for (var entry : reserved) {
+            long id = entry.accountId();
             if (ledger.settle(id, delta, pre, cost) != 1) {
                 throw new IllegalStateException("Missing reserved account");
             }
-            ledger.append(id, requestId, refund ? "RELEASE" : "SETTLE", delta, -pre, ledger.balance(id));
+            ids.add(id);
+        }
+        if (ledger.appendAll(ids, requestId, refund ? "RELEASE" : "SETTLE", delta, -pre) != ids.size()) {
+            throw new IllegalStateException("Incomplete settlement ledger");
         }
         if (cost > pre) {
             LOG.warn("Cost exceeded reservation requestId={} reserved={} cost={}", requestId, pre, cost);

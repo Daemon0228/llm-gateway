@@ -4,15 +4,23 @@ import com.fasterxml.jackson.databind.JsonNode;
 import dev.daemon.gateway.config.GatewayException;
 import dev.daemon.gateway.relay.ChatRequest;
 import dev.daemon.gateway.relay.TokenEstimator;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
 
 @Service
 @EnableConfigurationProperties(PriceService.Limits.class)
 public class PriceService {
+    private static final long CACHE_TTL_NANOS = Duration.ofSeconds(30).toNanos();
+
     @ConfigurationProperties("gateway.billing")
     public record Limits(int defaultMaxTokens, Map<String, Integer> modelMaxTokens) {
         public Limits {
@@ -27,14 +35,25 @@ public class PriceService {
         public long estimatedTokens() { return (long) estimatedPrompt + estimatedCompletion; }
     }
 
+    private record CachedPrice(long loadedAt, long revision, ModelPrice price) { }
+
     private final PriceMapper prices;
     private final TokenEstimator estimator;
     private final Limits limits;
+    private final LongSupplier time;
+    private final ConcurrentHashMap<String, CachedPrice> cache = new ConcurrentHashMap<>();
+    private final AtomicLong revision = new AtomicLong();
 
+    @Autowired
     public PriceService(PriceMapper prices, TokenEstimator estimator, Limits limits) {
+        this(prices, estimator, limits, System::nanoTime);
+    }
+
+    PriceService(PriceMapper prices, TokenEstimator estimator, Limits limits, LongSupplier time) {
         this.prices = prices;
         this.estimator = estimator;
         this.limits = limits;
+        this.time = time;
     }
 
     public Quote quote(ChatRequest request) {
@@ -42,7 +61,7 @@ public class PriceService {
         int fallback = limits.modelMaxTokens().getOrDefault(request.model(), limits.defaultMaxTokens());
         int max = positive(body, "max_completion_tokens", positive(body, "max_tokens", fallback));
         int choices = positive(body, "n", 1);
-        var price = prices.find(request.model());
+        var price = lookupPrice(request.model());
         if (price == null) { throw new GatewayException(503, "price_unavailable", "Model price is unavailable"); }
         try {
             int prompt = estimator.count(request.model(), body.path("messages").toString());
@@ -55,6 +74,36 @@ public class PriceService {
         } catch (ArithmeticException overflow) {
             throw new GatewayException(400, "invalid_request", "Requested usage exceeds the billing range");
         }
+    }
+
+    public void invalidate(String model) {
+        revision.incrementAndGet();
+        if (model != null) {
+            cache.remove(model);
+        } else {
+            cache.clear();
+        }
+    }
+
+    private ModelPrice lookupPrice(String model) {
+        long now = time.getAsLong();
+        long snapshot = revision.get();
+        var cached = cache.get(model);
+        if (cached != null && cached.revision() == snapshot && now - cached.loadedAt() < CACHE_TTL_NANOS) {
+            return cached.price();
+        }
+        // 只缓存非空价格，新上架模型首次调用即可命中数据库，无需等待空值过期。
+        var loaded = prices.find(model);
+        if (loaded != null) {
+            cache.put(model, new CachedPrice(now, snapshot, loaded));
+        }
+        return loaded;
+    }
+
+    @Scheduled(fixedDelay = 30000)
+    void evictExpiredPrices() {
+        long now = time.getAsLong();
+        cache.entrySet().removeIf(entry -> now - entry.getValue().loadedAt() >= CACHE_TTL_NANOS);
     }
 
     private int positive(JsonNode body, String field, int fallback) {

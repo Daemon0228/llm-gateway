@@ -49,4 +49,35 @@ class PriceServiceTest {
         request.body().put("n", 0);
         assertEquals(400, assertThrows(GatewayException.class, () -> service.quote(request)).status());
     }
+
+    @Test
+    void cachesConfiguredPriceAndReloadsOnInvalidationOrExpiry() throws Exception {
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var current = new java.util.concurrent.atomic.AtomicReference<>(new ModelPrice(1_000_000, 2_000_000, null));
+        var nanos = new java.util.concurrent.atomic.AtomicLong(1_000L);
+        var service = new PriceService(model -> {
+            calls.incrementAndGet();
+            return current.get();
+        }, new TokenEstimator(), new PriceService.Limits(10, Map.of()), nanos::get);
+        var request = ChatRequest.parse(new ObjectMapper().readTree("""
+                {"model":"mock","messages":[{"role":"user","content":"hi"}]}
+                """));
+
+        long first = service.quote(request).pre();
+        assertEquals(first, service.quote(request).pre());
+        assertEquals(1, calls.get());
+
+        current.set(new ModelPrice(1_000_000, 5_000_000, null));
+        assertEquals(first, service.quote(request).pre());
+        assertEquals(1, calls.get());
+
+        service.invalidate("mock");
+        long updated = service.quote(request).pre();
+        assertTrue(updated > first);
+        assertEquals(2, calls.get());
+
+        nanos.addAndGet(java.time.Duration.ofSeconds(31).toNanos());
+        service.quote(request);
+        assertEquals(3, calls.get());
+    }
 }
