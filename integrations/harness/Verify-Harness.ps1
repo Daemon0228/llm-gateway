@@ -49,7 +49,11 @@ try {
     if ($LASTEXITCODE) { throw 'Harness integration verification failed' }
 } finally {
     foreach ($name in $previous.Keys) {
-        [Environment]::SetEnvironmentVariable($name, $previous[$name])
+        if ($null -eq $previous[$name]) {
+            Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+        } else {
+            [Environment]::SetEnvironmentVariable($name, $previous[$name])
+        }
     }
     Pop-Location
 }
