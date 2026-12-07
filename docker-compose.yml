@@ -65,6 +65,14 @@ services:
     ports:
       - "127.0.0.1:${MOCK_PORT:-18081}:8081"
 
+  console:
+    profiles: ["console"]
+    build: ./web
+    ports:
+      - "127.0.0.1:${CONSOLE_PORT:-18082}:80"
+    depends_on:
+      - gateway
+
 volumes:
   mysql-data:
   redis-data:
