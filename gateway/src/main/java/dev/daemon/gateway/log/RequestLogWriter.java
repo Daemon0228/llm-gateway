@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 import static java.util.concurrent.TimeUnit.NANOSECONDS;
 import static java.util.concurrent.TimeUnit.SECONDS;
@@ -24,7 +25,8 @@ public class RequestLogWriter implements SmartLifecycle {
 
     private final RequestLogMapper mapper;
     private final ArrayBlockingQueue<RequestLog> queue;
-    private final Object admission = new Object();
+    // 在线请求并发共享读锁入队，仅停机关闭准入时获取写锁，既避免虚拟线程钉住也消除入队互斥。
+    private final ReentrantReadWriteLock admission = new ReentrantReadWriteLock();
     private final LongAdder droppedFull = new LongAdder();
     private final LongAdder droppedClosed = new LongAdder();
     private final LongAdder droppedWrite = new LongAdder();
@@ -43,12 +45,16 @@ public class RequestLogWriter implements SmartLifecycle {
     }
 
     public void enqueue(RequestLog record) {
-        synchronized (admission) {
+        var readLock = admission.readLock();
+        readLock.lock();
+        try {
             if (!accepting) {
                 droppedClosed.increment();
             } else if (!queue.offer(record)) {
                 droppedFull.increment();
             }
+        } finally {
+            readLock.unlock();
         }
     }
 
@@ -60,12 +66,16 @@ public class RequestLogWriter implements SmartLifecycle {
 
     @Override
     public void start() {
-        synchronized (admission) {
+        var writeLock = admission.writeLock();
+        writeLock.lock();
+        try {
             if (!stopped.isDone()) { return; }
             var completed = new CompletableFuture<Void>();
             stopped = completed;
             accepting = true;
             Thread.ofPlatform().name("request-log-writer").daemon().start(() -> consume(completed));
+        } finally {
+            writeLock.unlock();
         }
     }
 
@@ -85,9 +95,13 @@ public class RequestLogWriter implements SmartLifecycle {
     }
 
     private CompletableFuture<Void> closeAdmission() {
-        synchronized (admission) {
+        var writeLock = admission.writeLock();
+        writeLock.lock();
+        try {
             accepting = false;
             return stopped;
+        } finally {
+            writeLock.unlock();
         }
     }
 
@@ -112,8 +126,12 @@ public class RequestLogWriter implements SmartLifecycle {
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         } finally {
-            synchronized (admission) {
+            var writeLock = admission.writeLock();
+            writeLock.lock();
+            try {
                 accepting = false;
+            } finally {
+                writeLock.unlock();
             }
             LOG.info("Request log writer stopped; written={} droppedFull={} droppedClosed={} droppedWrite={} unflushed={}",
                     written.sum(), droppedFull.sum(), droppedClosed.sum(), droppedWrite.sum(), batch.size() + queue.size());

@@ -36,7 +36,7 @@ services:
       args:
         MODULE: gateway
     environment:
-      DB_URL: jdbc:mysql://mysql:3306/llm_gateway?serverTimezone=UTC&allowPublicKeyRetrieval=true&useSSL=false
+      DB_URL: jdbc:mysql://mysql:3306/llm_gateway?serverTimezone=UTC&allowPublicKeyRetrieval=true&useSSL=false&cachePrepStmts=true&prepStmtCacheSize=250&prepStmtCacheSqlLimit=2048
       DB_USERNAME: gateway
       DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
       REDIS_HOST: redis

@@ -85,6 +85,9 @@ public class TokenAdminController {
                     nonnegative(body.tpmLimit(), current.tpmLimit(), "TPM"),
                     body.models() == null ? current.models() : models(body.models()), expiry, enabled);
             if (body.quotaDelta() != null) {
+                if (body.quotaDelta() == 0) {
+                    throw invalid("A non-zero quota delta is required");
+                }
                 if (current.accountId() == null || body.quotaVersion() == null || body.quotaVersion() < 0) {
                     throw invalid("An existing Key quota and version are required");
                 }

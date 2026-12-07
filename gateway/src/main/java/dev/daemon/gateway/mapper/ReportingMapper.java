@@ -31,10 +31,16 @@ public interface ReportingMapper {
             SELECT l.id,l.account_id,a.owner_type,l.request_id,l.type,l.delta_available,l.delta_frozen,
                    l.balance_after,l.operator,l.created_at
               FROM quota_ledger l JOIN quota_accounts a ON a.id=l.account_id
-             WHERE ((a.owner_type=2 AND a.owner_id=#{user})
-                OR (a.owner_type=3 AND EXISTS (SELECT 1 FROM tokens t WHERE t.id=a.owner_id AND t.user_id=#{user}))
-                OR (a.owner_type=1 AND EXISTS (SELECT 1 FROM billing_records b
-                                               WHERE b.request_id=l.request_id AND b.user_id=#{user})))
+             WHERE l.account_id IN (
+                       SELECT account_id FROM users WHERE id=#{user}
+                       UNION
+                       SELECT account_id FROM tokens WHERE user_id=#{user} AND account_id IS NOT NULL
+                       UNION
+                       SELECT d.account_id FROM users u JOIN departments d ON d.id=u.dept_id WHERE u.id=#{user}
+                   )
+               AND (a.owner_type != 1 OR EXISTS (
+                       SELECT 1 FROM billing_records b WHERE b.request_id=l.request_id AND b.user_id=#{user}
+                   ))
             <if test="requestId != null">AND l.request_id=#{requestId}</if>
             <if test="time != null">
               AND (l.created_at &lt; #{time} OR (l.created_at=#{time} AND l.id &lt; #{id}))
