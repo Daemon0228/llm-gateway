@@ -2,6 +2,8 @@ gateway:
   billing:
     default-max-tokens: 1024
     model-max-tokens: {}
+    # V2 迁移不会自动拆分存量部门（存量部门保持 k=1）；修改此配置只影响此后新建的部门。
+    dept-shards: ${DEPT_SHARDS:8}
 spring:
   jackson:
     deserialization:

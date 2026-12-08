@@ -11,7 +11,7 @@ const { busy, error, run } = useTask()
 
 const ledger = computed(() => props.mode === 'ledger')
 const owner: Record<number, string> = { 1: '部门', 2: '个人', 3: 'Key' }
-const kinds: Record<string, string> = { ALLOCATE: '分配', ADJUST: '调整', RESERVE: '预扣', SETTLE: '结算', RELEASE: '释放' }
+const kinds: Record<string, string> = { ALLOCATE: '分配', ADJUST: '调整', REBALANCE: '分片归集', RESERVE: '预扣', SETTLE: '结算', RELEASE: '释放' }
 
 function deltaClass(value: Money) {
   try {

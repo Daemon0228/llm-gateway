@@ -13,7 +13,10 @@ public interface DepartmentMapper {
     @Options(useGeneratedKeys = true, keyProperty = "id")
     void insertDepartment(NewRow department);
 
-    @Insert("INSERT INTO quota_accounts (owner_type, owner_id, quota) VALUES (1, #{ownerId}, #{quota})")
+    @Insert("""
+            INSERT INTO quota_accounts (owner_type, owner_id, shard_index, quota)
+            VALUES (1, #{ownerId}, #{shardIndex}, #{quota})
+            """)
     @Options(useGeneratedKeys = true, keyProperty = "id")
     void insertDepartmentAccount(NewAccount account);
 
@@ -29,12 +32,33 @@ public interface DepartmentMapper {
                                  @Param("operator") String operator);
 
     @Select("""
-            SELECT d.id, d.name, d.account_id, a.quota, a.frozen_quota, a.used_quota, a.version, d.status
+            SELECT d.id,
+                   d.name,
+                   d.account_id,
+                   COALESCE(SUM(a.quota), 0) AS quota,
+                   COALESCE(SUM(a.frozen_quota), 0) AS frozen_quota,
+                   COALESCE(SUM(a.used_quota), 0) AS used_quota,
+                   COALESCE(MIN(a.version), 0) AS version,
+                   d.status
               FROM departments d
-              JOIN quota_accounts a ON a.id = d.account_id
+              JOIN quota_accounts a ON a.owner_type = 1 AND a.owner_id = d.id
              WHERE d.id = #{id}
+             GROUP BY d.id, d.name, d.account_id, d.status
             """)
     DepartmentView findById(long id);
+
+    @Select("""
+            SELECT d.account_id,
+                   COALESCE(SUM(a.quota), 0) AS quota,
+                   COALESCE(SUM(a.frozen_quota), 0) AS frozen_quota,
+                   COALESCE(SUM(a.used_quota), 0) AS used_quota,
+                   COALESCE(MIN(a.version), 0) AS version
+              FROM departments d
+              JOIN quota_accounts a ON a.owner_type = 1 AND a.owner_id = d.id
+             WHERE d.id = #{deptId}
+             GROUP BY d.account_id
+            """)
+    QuotaAccountView findDepartmentQuotaView(long deptId);
 
     @Select("""
             SELECT id AS account_id, quota, frozen_quota, used_quota, version
@@ -56,15 +80,18 @@ public interface DepartmentMapper {
     final class NewAccount {
         private Long id;
         private final long ownerId;
+        private final int shardIndex;
         private final long quota;
 
-        public NewAccount(long ownerId, long quota) {
+        public NewAccount(long ownerId, int shardIndex, long quota) {
             this.ownerId = ownerId;
+            this.shardIndex = shardIndex;
             this.quota = quota;
         }
         public Long getId() { return id; }
         public void setId(Long id) { this.id = id; }
         public long getOwnerId() { return ownerId; }
+        public int getShardIndex() { return shardIndex; }
         public long getQuota() { return quota; }
     }
 

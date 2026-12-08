@@ -75,13 +75,15 @@ public interface ReconcileMapper {
                    COALESCE(ds.total_settled, 0) AS actual
               FROM departments d
               LEFT JOIN (
-                  SELECT account_id, SUM(-(delta_available + delta_frozen)) AS total_settled
-                    FROM quota_ledger
-                   WHERE type = 'SETTLE'
-                     AND created_at >= #{start}
-                     AND created_at < #{end}
-                   GROUP BY account_id
-              ) ds ON ds.account_id = d.account_id
+                  SELECT a.owner_id AS dept_id, SUM(-(l.delta_available + l.delta_frozen)) AS total_settled
+                    FROM quota_accounts a
+                    JOIN quota_ledger l ON l.account_id = a.id
+                   WHERE a.owner_type = 1
+                     AND l.type = 'SETTLE'
+                     AND l.created_at >= #{start}
+                     AND l.created_at < #{end}
+                   GROUP BY a.owner_id
+              ) ds ON ds.dept_id = d.id
               LEFT JOIN (
                   SELECT u.dept_id, SUM(-(l.delta_available + l.delta_frozen)) AS total_settled
                     FROM users u

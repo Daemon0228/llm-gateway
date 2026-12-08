@@ -36,7 +36,7 @@ public interface ReportingMapper {
                        UNION
                        SELECT account_id FROM tokens WHERE user_id=#{user} AND account_id IS NOT NULL
                        UNION
-                       SELECT d.account_id FROM users u JOIN departments d ON d.id=u.dept_id WHERE u.id=#{user}
+                       SELECT qa.id FROM users u JOIN quota_accounts qa ON qa.owner_type=1 AND qa.owner_id=u.dept_id WHERE u.id=#{user}
                    )
                AND (a.owner_type != 1 OR EXISTS (
                        SELECT 1 FROM billing_records b WHERE b.request_id=l.request_id AND b.user_id=#{user}

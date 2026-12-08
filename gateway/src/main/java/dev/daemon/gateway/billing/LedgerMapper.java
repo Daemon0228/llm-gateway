@@ -70,5 +70,34 @@ public interface LedgerMapper {
             """)
     List<ReservedAccount> reservedSlice(String requestId);
 
+    @Select("""
+            SELECT id FROM quota_accounts
+             WHERE owner_type=1 AND owner_id=#{deptId}
+             ORDER BY shard_index
+            """)
+    List<Long> departmentShards(long deptId);
+
+    @Select("""
+            SELECT id, shard_index, quota, version
+              FROM quota_accounts
+             WHERE id=#{id}
+             FOR UPDATE
+            """)
+    LockedAccount lockAccount(long id);
+
+    @Update("UPDATE quota_accounts SET quota=#{quota} WHERE id=#{id}")
+    int updateQuota(@Param("id") long id, @Param("quota") long quota);
+
+    @Insert("""
+            INSERT INTO quota_ledger(account_id,type,delta_available,delta_frozen,balance_after,operator)
+            VALUES(#{id},'REBALANCE',#{delta},0,#{balance},#{operator})
+            """)
+    void appendRebalance(@Param("id") long id,
+                         @Param("delta") long delta,
+                         @Param("balance") long balance,
+                         @Param("operator") String operator);
+
     record ReservedAccount(long accountId, long preCharged) { }
+
+    record LockedAccount(long id, int shardIndex, long quota, int version) { }
 }

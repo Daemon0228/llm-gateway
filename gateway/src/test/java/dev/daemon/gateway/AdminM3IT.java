@@ -28,7 +28,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @TestPropertySource(properties = {
         "gateway.billing.sweep-cron=-",
-        "gateway.billing.reconcile-cron=-"
+        "gateway.billing.reconcile-cron=-",
+        "gateway.billing.dept-shards=1"
 })
 class AdminM3IT extends DatabaseIntegrationSupport {
     private static final String TEST_JWT_SECRET;
