@@ -76,8 +76,16 @@ class Bench:
         for name in ("MYSQL_ROOT_PASSWORD", "DB_PASSWORD", "JWT_SECRET", "M7_DEMO_PASSWORD", "MOCK_UPSTREAM_API_KEY"):
             self.env[name] = secrets.token_urlsafe(36)
         override = self.directory / "compose.yml"
+        mysql_override = ""
+        if self.args.mysql_flush_log_at_trx_commit is not None:
+            mysql_override = (
+                "  mysql:\n"
+                f"    command: [\"--innodb-flush-log-at-trx-commit={self.args.mysql_flush_log_at_trx_commit}\"]\n"
+            )
         override.write_text(
-            "services:\n  gateway:\n    image: llm-gateway-m8:local\n"
+            "services:\n"
+            + mysql_override
+            + "  gateway:\n    image: llm-gateway-m8:local\n"
             "  mock-upstream:\n    image: llm-gateway-m8-mock:local\n"
             "    environment:\n      - MOCK_UPSTREAM_API_KEY\n", encoding="utf-8")
         self.compose = ["docker", "compose", "-f", "docker-compose.yml", "-f", str(override),
@@ -213,6 +221,10 @@ class Bench:
             SHOW GLOBAL STATUS WHERE Variable_name IN
               ('Innodb_row_lock_time','Innodb_row_lock_time_max','Innodb_row_lock_waits');
             """).splitlines())}
+        audit["mysqlDurability"] = {name: value for name, value in (line.split("\t") for line in self.sql("""
+            SHOW GLOBAL VARIABLES WHERE Variable_name IN
+              ('innodb_flush_log_at_trx_commit','sync_binlog','log_bin');
+            """).splitlines())}
         check_tight = self.sql(f"""
             SELECT a.quota, a.used_quota,
                 (SELECT COUNT(*) FROM billing_records b WHERE b.token_id = t.id AND b.status = 2),
@@ -301,6 +313,7 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--seconds", type=int, default=20)
     parser.add_argument("--departments", type=int, default=1)
+    parser.add_argument("--mysql-flush-log-at-trx-commit", type=int, choices=[0, 1, 2], default=None)
     parser.add_argument("--rates", nargs="+", type=int, default=[10, 20, 30, 40, 60, 80, 120, 160, 240, 320, 480, 640, 800])
     parser.add_argument("--stream-vus", nargs="+", type=int, default=[16, 32, 64, 128, 256, 512])
     parser.add_argument("--skip-build", action="store_true")
