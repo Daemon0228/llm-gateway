@@ -119,3 +119,103 @@ Vue 3 管理台通过 Vite 构建静态资源，Compose 的可选 `console` prof
 吞吐以固定到达率逐级施压，要求已发请求全部成功且无丢弃迭代，报告实际完成速率与场景参数。流式成功条件包含最终用量和结束标记，同时从独立 mock 采样已开始输出的活跃流。性能验收同时检查同步账务，避免接通请求数掩盖超扣或错账。
 
 本机单部门场景（`--departments 1`）中，合并单事务流水写入并增加模型价格缓存前后，最高完整通过档均为 20 请求/秒（优化后单部门峰值完成速率 25.50 QPS，稳态 `rate-20` P99 由 354.7 毫秒降至 295.1 毫秒）。在另一组不同场景（`--departments 16`，负载分散在 16 个独立部门，不是单部门优化效果）下，同一套单实例网关与单 MySQL 8 容器完整通过 160 请求/秒（非流式 157.74 QPS、128 VU 流式 165.50 QPS），每笔账单平均行锁等待 21.1 毫秒，整轮 25,965 笔账单与 26,015 条异步日志零差错。为验证单部门约 25 QPS 上限的成因，仅在一次性压测覆盖文件中把测试库 `innodb_flush_log_at_trx_commit` 临时改为 `2`（保留 `sync_binlog=1`，不改默认 `docker-compose.yml`）重跑 `--departments 1`：单部门最高完整通过档升至 40 请求/秒，非流式实测峰值由 24.19 QPS 升至 52.57 QPS，128 VU 流式升至 51.69 QPS 且 256 VU 档 1,224/1,224 全过，20 请求/秒网关增量 P99 由 213.5 毫秒降至 86.9 毫秒，每笔账单平均行锁等待由 482.9 毫秒降至 223.3 毫秒。实验证实瓶颈主因是同部门请求串行争抢单行排他锁、无法跨并发事务组提交摊薄同步刷盘耗时；生产默认保持 `innodb_flush_log_at_trx_commit=1`，通过将部门热点账户拆分为多个子账户解除单行串行化。原始数据见 [单部门基线](../loadtest/results/local-2026-12-07.json)、[单部门优化后](../loadtest/results/local-2026-12-08.json)、[单部门 flush=2 对照](../loadtest/results/local-2026-12-08-flush2.json) 与 [16 部门不同场景对照](../loadtest/results/local-2026-12-08-16depts.json)。
+
+## ADR-21 部门热点额度账户拆分方案
+
+### 1. 目标与边界
+
+只拆分部门级额度账户（`owner_type = 1`），个人账户（`owner_type = 2`）与 Key 账户（`owner_type = 3`）保持单行不变（生产中单把 Key 受 RPM/TPM 限流保护，热点集中在多人共用的部门账户）。配置项 `gateway.billing.dept-shards` 控制新建部门的子账户数 $N$（默认 `8`，启动期强制校验 $N \ge 1$）。`V2__dept_quota_shards.sql` 迁移不会自动拆分迁移前已存在的存量部门（存量部门保持 $k = 1$）；修改 `gateway.billing.dept-shards` 配置只影响此后新建的部门，运行期间任意已存在部门的子账户数 $k$ 固定不变。
+
+### 2. 表结构改动（Flyway `V2__dept_quota_shards.sql`）
+
+不新增账户表，仍在 `quota_accounts` 内表达子账户，使流水与单账户对账继续复用同一套表结构：
+
+```sql
+ALTER TABLE quota_accounts
+  ADD COLUMN shard_index INT NOT NULL DEFAULT 0 AFTER owner_id,
+  DROP INDEX uk_owner,
+  ADD UNIQUE KEY uk_owner_shard (owner_type, owner_id, shard_index),
+  ADD CONSTRAINT chk_non_dept_shard_zero CHECK (owner_type = 1 OR shard_index = 0);
+```
+
+- **关联约定**：`departments.account_id` 保持不变，始终指向该部门 `shard_index = 0` 的主子账户 `quota_accounts.id`（作为对外 API 响应和对账差异记录中的部门代表账户 ID）。
+- **建账分配**：`DepartmentService.createDepartment` 在同一事务中按 `shard_index = 0 .. N-1` 插入 $N$ 条 `owner_type = 1, owner_id = dept.id` 的 `quota_accounts` 记录；初始预算 `initialQuota` 按 `base = initialQuota / N`、`rem = initialQuota % N` 均摊（前 `rem` 个子账户分 `base + 1`，其余分 `base`），所有分得正数预算的子账户同事务各写一条 `ALLOCATE` 流水。
+- **`N = 1` 与存量夹具兼容**：运行期按该部门在库中实际存在的子账户列表 `shards`（`SELECT id FROM quota_accounts WHERE owner_type = 1 AND owner_id = #{deptId} ORDER BY shard_index`，长度为 $k$）工作。
+  - 当 `gateway.billing.dept-shards = 1` 时，$k = 1$，行为、SQL 往返、流水条数与 `accountId` / `version` 和拆分前完全一致。
+  - 现有测试中用原生 SQL 直接插入单行 `quota_accounts(owner_type=1, owner_id=deptId)` 的夹具（`ChargeIT`、`QuotaAdjustmentIT`、`ReconcileIT`、`RelayIT` 等）因 `DEFAULT 0` 自动拥有 $k = 1$ 个子账户，即使全局默认 `N = 8` 也不改一行断言全部通过。
+  - 唯一通过 `POST /api/admin/departments` 建部门并按单个 `deptAccountId` 直查 `quota_ledger` 断言整笔调额流水的 `AdminM3IT`，在类头 `@TestPropertySource` 显式配置 `gateway.billing.dept-shards=1`（**不修改任何一行测试断言**），专门承担 `N = 1` 全链路回归；同时新增默认 `N = 8` 的集成测试覆盖多子账户建账、调额、100 线程抢额度、尾段碎片边界与对账。
+- **鉴权缓存无侵入**：`TokenPrincipal` 结构不变；因存量与已建部门在运行期间子账户数 $k$ 不会变化，`ChargeService` 可在内存按 `deptId` 安全缓存不可变的子账户 `id` 列表（校验首元素等于 `principal.deptAccountId()` 保证测试清库重建时自动刷新），在线快路径零额外查询。
+
+### 3. 预扣选片、单子账户不足时的策略选择与加锁顺序
+
+#### 3.1 快路径（单子账户条件更新）
+
+1. 按 `request_id` 哈希选定一个子账户：`int h = requestId.hashCode(); int idx = Math.floorMod(h ^ (h >>> 16), k); long targetShardId = shards.get(idx);`。
+2. 将 `{targetShardId, userAccountId, [tokenAccountId]}` 放入 `TreeMap<Long, String>` 按 **`account_id` 升序**排列，在同一短事务内依次执行主键等值条件更新：
+   `UPDATE quota_accounts SET quota = quota - #{pre}, frozen_quota = frozen_quota + #{pre} WHERE id = #{id} AND quota >= #{pre}`。
+3. 全部返回 `1` 时，同事务写入 `billing_records(PENDING)` 与 `INSERT INTO quota_ledger ... SELECT`（2 或 3 条 `RESERVE` 流水）并提交。快路径只锁 1 个部门子账户行，同部门并发请求按 $N$ 路分散。
+4. 若个人或 Key 账户返回 `0`：直接回滚并返回 `402 insufficient_user_quota` / `402 insufficient_key_quota`。
+5. 若选中的部门子账户返回 `0`：当 $k = 1$ 时直接回滚返回 `402 insufficient_department_quota`；当 $k > 1$ 时，**先完整回滚当前快路径事务（释放已获取的任何主键小于 `targetShardId` 的个人/Key 行锁）**，再进入慢路径事务。
+
+#### 3.2 选中子账户不足时的策略：选“子账户之间再平衡”（慢路径单事务归集均分 + 预扣）
+
+对三种候选做法的取舍：
+
+1. **排除“仅换下一个子账户重试”**：当部门剩余预算进入尾段碎片状态（例如总余额剩 `100` 微元分散在 8 个子账户 `[13,13,13,13,12,12,12,12]`，请求需预扣 `100` 微元），没有任何单个子账户满足 `quota >= 100`，纯轮询重试会全部失败并误报 `402`，无法满足“部门总额刚好够、但单个子账户不够”的正确扣费要求，最多会留下 $N \times (\text{pre} - 1)$ 的死钱；且最坏要连续失败回滚 $N$ 个短事务。
+2. **排除“退回到不拆分的路径”**：若让单笔请求跨多个子账户写入多条部分金额的 `RESERVE`/`SETTLE` 流水，会破坏“单笔请求每级恰好一条流水且金额等于账单额”的结构，导致 `ReconcileMapper.findFrozenMismatches`（`JOIN quota_ledger ... SUM(b.pre_charged)` 会按涉及的子账户数重复放大待决账单额）、`ChargeService.finish` 和 `loadtest/audit.sql` 失配；若永久将余额迁回 0 号主账户，则一次尾段请求后热点永久退化回单行。
+3. **选定“子账户之间再平衡（目标分片保底 `pre` + 剩余额度重新均分）”**：
+   - 慢路径开启一个新事务，将本次可能访问的全部账户 `allIds = TreeSet({shards[0..k-1], userAccountId, [tokenAccountId]})` **合在一起按 `account_id` 严格升序排列**。
+   - 按 `allIds` 升序逐行执行主键等值加锁查询：`SELECT id, quota FROM quota_accounts WHERE id = #{id} FOR UPDATE`（主键等值查询只加 `LOCK_REC_NOT_GAP` 记录锁，无间隙锁）。
+   - 在写入任何变更前，先在内存校验三级余额：
+     - 部门总可用余额 $T = \sum_{i=0}^{k-1} \text{quota}_i < \text{pre}$ $\implies$ 回滚并抛 `402 insufficient_department_quota`；
+     - `user.quota < pre` $\implies$ 回滚并抛 `402 insufficient_user_quota`；
+     - `tokenAccountId != null && key.quota < pre` $\implies$ 回滚并抛 `402 insufficient_key_quota`。
+   - 令预扣后的部门剩余可用总额 $R = T - \text{pre} \ge 0$。对每个子账户 $i \in \{0, \dots, k-1\}$，计算再平衡后（预扣前）的目标可用余额：
+     $$\text{desired}_i = \left\lfloor \frac{R}{k} \right\rfloor + \mathbf{1}_{i < (R \bmod k)} + \begin{cases} \text{pre} & i = \text{idx} \\ 0 & i \ne \text{idx} \end{cases}$$
+     该公式保证：(a) $\sum_{i=0}^{k-1} (\text{desired}_i - \text{quota}_i) = 0$，部门总额严格守恒；(b) 目标子账户 $\text{desired}_{\text{idx}} \ge \text{pre}$，足以单独承接本笔预扣；(c) 紧接着在同一事务内对 `targetShardId` 预扣 `pre` 后，全部 $k$ 个子账户的可用余额恰好均匀落在 $\lfloor R/k \rfloor$ 或 $\lfloor R/k \rfloor + 1$（全部 $\ge 0$），既能把尾段最后一微元碎片吃干榨净，又能在中段哈希偏斜时一次性把各分片重新拉平，避免后续请求连续触发慢路径。
+   - 按 `account_id` 升序，对所有 `rebalanceDelta = desired_i - quota_i != 0` 的子账户执行 `UPDATE quota_accounts SET quota = #{desired} WHERE id = #{id}`（不修改 `frozen_quota`、`used_quota` 和 `version`），并追加一条 `quota_ledger` 流水：`type = 'REBALANCE'`、`request_id = NULL`、`delta_available = rebalanceDelta`、`delta_frozen = 0`、`balance_after = desired_i`、`operator = 'rebalance:' + requestId`（保持 `request_id` 非空的流水严格只对应单笔调用的 `RESERVE`/`SETTLE`/`RELEASE`，同时通过 `operator` 保留触发再平衡的请求追溯链）。
+   - 仍在同一事务内，按 `account_id` 升序对 `{targetShardId, userAccountId, [tokenAccountId]}` 执行标准 `RESERVE` 更新、插入 `billing_records(PENDING)` 与 `RESERVE` 流水后提交。
+   - **已知的尾段代价与慢路径可观测性**：当部门剩余总额进入尾段（再平衡后单分片余额 $\approx R / k < \text{pre}$，即预扣前部门总可用额 $T < (k + 1)\cdot\text{pre}$ 且已消耗掉初始分片余量后，典型为 $T \le k \cdot \text{pre}$），再平衡会把每个子账户摊到约 $R / k < \text{pre}$，此后在补充预算前几乎每笔请求都会走慢路径并锁住 $k + 1$（或 $k + 2$）行，临界区比不拆分更重。这是均分再平衡换取“尾段零死钱”的已知代价，不为此复杂化设计。`ChargeService` 维护快路径成功数、慢路径尝试数与慢路径再平衡成功数三个原子计数器，在优雅停机日志与压测审计中输出（任务 3 再接入 Micrometer 指标），压测报告如实记录慢路径占比与触发阈值。
+
+#### 3.3 对加锁顺序的影响与无死锁证明
+
+- **为什么快路径失败必须先回滚**：假设 `userAccountId = 50`、`targetShardId = 103`、另一子账户 `shard0 = 20`。快路径按升序先锁了 `50`，在更新 `103` 时发现余额不足；如果不在原事务回滚而直接去锁 `shard0 = 20`，就会产生 `50 -> 20` 的逆序加锁，与正在按 `20 -> 50` 加锁的并发事务形成死锁环。先回滚释放 `50`，再在新事务中按 `{20, ..., 50, ..., 103}` 严格升序加锁，彻底消除逆序。
+- **全局偏序**：结算与释放（`ChargeService.finish`）沿用 `reservedSlice(requestId)`（`ORDER BY l.account_id` 升序）只锁当初写 `RESERVE` 的那 1 个部门子账户 + 个人 + Key；管理员部门调额同样按 `account_id` 升序锁全部子账户。全系统所有事务对 `quota_accounts` 的行锁获取顺序均为 `id` 严格递增的子序列，等待图不可能成环，死锁在数学上不可能发生。
+
+### 4. 管理员调额、管理台汇总展示与每日对账改动
+
+1. **管理台与部门查询汇总**：
+   - `DepartmentMapper.findById` 及部门调额返回的 `QuotaAccountView` 改为对 `WHERE owner_type = 1 AND owner_id = #{deptId}` 聚合 `SUM(quota)`、`SUM(frozen_quota)`、`SUM(used_quota)`，`version` 取同步递增的 `MIN(version)`，`accountId` 保持返回 `departments.account_id`。现有管理接口签名与前端 `Budget.vue` 字段零破坏改动，展示的部门余额自动为全子账户之和。
+   - `ReportingMapper.ledger` 将部门流水归属子查询从 `SELECT d.account_id ...` 改为 `SELECT qa.id FROM users u JOIN quota_accounts qa ON qa.owner_type = 1 AND qa.owner_id = u.dept_id WHERE u.id = #{user}`（保留 `EXISTS billing_records` 本人请求过滤），使员工在管理台“额度流水”页按请求 ID 查询时，无论该请求落在哪个部门子账户都能完整展示部门、个人、Key 三级流水；前端 `Records.vue` 字典补充 `REBALANCE: '分片归集'`。
+2. **管理员乐观锁调整部门预算（`DepartmentService.adjustDepartmentQuota`）**：
+   - 同一事务内按 `account_id` 升序 `FOR UPDATE` 锁定该部门全部 $k$ 个子账户，逐行核对 `version == expectedVersion`，任一不匹配即抛 `409 quota_version_conflict` 回滚。
+   - `delta > 0` 时按 `delta / k` 与 `delta % k` 均摊到 $k$ 个子账户；`delta < 0` 时先在 `quota > 0` 的子账户中按余额从高到低削峰扣减（不低于 `0`），仅当扣减额超过全部正余额之和（部门总余额本身被调为负数）时才把剩余负额均摊到各子账户，避免部门总余额仍为正时个别子账户被扣成负数。
+   - 全部 $k$ 个子账户统一执行 `version = version + 1`（保持部门子账户版本号严格一致），所有 `shardDelta != 0` 的子账户同事务各写一条 `ADJUST` 流水。
+3. **每日对账（3 项单账户核对 + 1 项跨级核对）**：
+   - `AVAILABLE_MISMATCH`（余额 = 流水 `SUM(delta_available)`）、`FROZEN_MISMATCH`（冻结额 = 流水 `SUM(delta_frozen)` = 该账户关联 `PENDING` 账单 `SUM(pre_charged)`）、`STALE_PENDING`（超 10 分钟未决账单）：**SQL 无需修改**，对每个部门子账户、个人账户和 Key 账户逐行独立核对。因为每个子账户都是自洽账本，逐子账户核对通过自然保证部门汇总余额与汇总冻结额零差异，且比仅按部门求和更严格。
+   - `DEPT_SETTLE_MISMATCH`（跨级核对）：修改 `ReconcileMapper.findDepartmentSettleMismatches` 的部门侧子查询 `ds`，从仅汇总 `d.account_id` 改为按 `owner_type = 1` 汇总该部门全部子账户当日 `SETTLE` 流水的 `SUM(-(delta_available + delta_frozen))`，与该部门全部员工个人账户当日 `SETTLE` 总额比对；若不一致，仍以 `d.account_id` 作为代表 `accountId` 记入 `reconcile_diffs`。
+
+### 5. 不变量与失败场景清单
+
+- **保留并强化的不变量**：
+  1. 任意 `quota_accounts` 行（含每个部门子账户）：`quota == SUM(quota_ledger.delta_available)`。
+  2. 任意 `quota_accounts` 行：`frozen_quota == SUM(quota_ledger.delta_frozen) == 该行关联 PENDING 账单的 SUM(pre_charged) >= 0`。
+  3. 同一部门各子账户的 `REBALANCE` 流水之和恒为 `0`，部门总可用/冻结/已用额度恒等于其全部子账户对应列之和。
+  4. 同一部门全部子账户当日 `SETTLE` 实扣之和恒等于该部门全部个人账户当日 `SETTLE` 实扣之和。
+- **失败场景处理**：
+  - *并发慢路径争抢最后一点部门预算*：所有进入慢路径的事务按同一 `account_id` 升序集合串行拿锁；前序事务完成归集与预扣后，当剩余总额 $T < \text{pre}$ 时后序事务精确返回 `402 insufficient_department_quota`，不超扣、不死锁。
+  - *部门总额够而个人/Key 不够*：慢路径在执行任何 `REBALANCE` 更新前已完成个人与 Key 的余额校验，不足时直接回滚报 `insufficient_user_quota` / `insufficient_key_quota`，不留下无用归集流水。
+  - *在途请求结算/超时释放与再平衡并发*：`REBALANCE` 只调整可用额度 `quota`，不动 `frozen_quota` 与 `billing_records`；在途请求结束或 `SweepJob` 扫描时仍按 `RESERVE` 流水记录的原 `account_id` 回写对应子账户，多退少补与冻结扣减完全对齐。
+  - *结算超支出现负余额*：某子账户因上游超发 `max_tokens` 结算成负数后，慢路径汇总 $T = \sum \text{quota}_i$ 会如实计入该负值，确保部门整体不会因分片而突破总预算上限；若 $T \ge \text{pre}$，再平衡会用其他子账户正余额将该负值子账户平账。
+  - *重复 `request_id` 预扣*：`REBALANCE` 流水的 `request_id` 为 `NULL`，唯一键 `uk_req_type_acct` 不会直接拦截重复归集；防重完全依赖 **`REBALANCE` 更新/流水与 `billing_records` 插入处于同一个数据库事务内**——无论第二次调用走快路径还是慢路径，`billing_records` 主键唯一约束都会触发整事务回滚，确保 `REBALANCE` 流水条数与各子账户余额不发生任何变化（由专门的慢路径重复 `request_id` 集成测试覆盖）。
+
+### 6. 集成测试与压测验证口径
+
+1. **专项集成测试覆盖**：
+   - `N = 1` 回归：现有 `ChargeIT`、`QuotaAdjustmentIT`、`ReconcileIT`、`RelayIT` 与显式配置 `dept-shards = 1` 的 `AdminM3IT` 不改任何断言全部通过。
+   - `N = 8` 并发与慢路径压力测试：1 个部门、8 个子账户、100 线程并发抢额度，部门总额设为仅够部分请求且迫使尾段单子账户余额小于 `pre`，断言慢路径再平衡被大量触发、Spring 层 `DeadlockLoserDataAccessException` 与 MySQL InnoDB 死锁计数增量均为 `0`、成功数 + `402` 数等于 `100`、不超扣、结算后对账零差异。
+   - 边界与异常回滚测试：部门总额刚好够（如 `100` 微元散落在 8 个子账户）而任意单子账户均不够时的归集成功测试；进入慢路径状态后同一 `request_id` 第二次预扣触发主键冲突整事务回滚、断言 `REBALANCE` 流水条数和全部子账户余额零变化的测试；部门预算调减测试（覆盖“总余额仍为正时任何子账户不被扣成负数”以及“调减额超过全部正余额之和时均摊负额且对账零差异”两种情形）。
+2. **压测对比口径说明**：
+   检查现有 `loadtest/run.py` 发现：`--departments 1` 目前只创建 **1 个部门 + 1 名员工（`m7-staff`）+ 1 把 Key（`throughput`）**。由于只拆部门账户、不拆个人与 Key 账户，若所有压测 VU 共用同一名员工和同一把 Key，请求仍会在该员工唯一的 `user_account` 与 `token_account` 行上串行等待刷盘（吞吐仍约 25 QPS）。真实的“部门热点”是**同一部门下多名员工各自持 Key 并发调用**。因此为 `loadtest/run.py` 增加 `--users-per-dept` 参数（默认 `1`，兼容旧命令）与 `--dept-shards` 覆盖参数：
+   - 在固定场景 **`--departments 1 --users-per-dept 16`（1 个部门、16 名同部门员工各自持 Key）** 下，对比 **`dept-shards = 1`（拆分前）** 与 **`dept-shards = 8`（拆分后）**，作为 `docs/milestones/S3-hot-account.md` 的同场景优化效果数据，并统计慢路径占比；
+   - 同时如实记录默认 `--departments 1 --users-per-dept 1`（`dept-shards = 8`）的实测值，作为单员工/单 Key 单行物理上限的说明。
