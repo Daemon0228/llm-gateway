@@ -42,6 +42,39 @@ class AdminConsoleIT extends DatabaseIntegrationSupport {
     }
 
     @Test
+    void enforcesRoleAndDepartmentBoundariesAcrossAllAdminAndDeptEndpoints() throws Exception {
+        var employee = login(1);
+        var leader = login(5);
+        var foreignUser = login(1);
+        long deptId = employee.identity().department();
+
+        for (String jwt : List.of(employee.jwt(), leader.jwt())) {
+            assertForbidden(http("POST", "/api/admin/departments", jwt,
+                    Map.of("name", "unauth-" + requestId(), "initialQuota", 1000L)));
+            assertForbidden(http("PATCH", "/api/admin/departments", jwt,
+                    Map.of("id", deptId, "version", 0, "delta", 100L)));
+            assertForbidden(http("PATCH", "/api/admin/departments/" + deptId + "/quota", jwt,
+                    Map.of("version", 0, "delta", 100L)));
+            assertForbidden(http("GET", "/api/admin/channels", jwt, null));
+            assertForbidden(http("POST", "/api/admin/channels", jwt, Map.of(
+                    "name", "unauth-ch", "type", "mock", "baseUrl", "http://127.0.0.1:18081/v1",
+                    "apiKey", "sk-upstream", "abilities", List.of(Map.of("groupName", "default", "model", "mock")))));
+            assertForbidden(http("PATCH", "/api/admin/channels", jwt,
+                    Map.of("id", 1L, "status", 2)));
+            assertForbidden(http("POST", "/api/admin/channels/1/test", jwt, null));
+            assertForbidden(http("GET", "/api/admin/prices", jwt, null));
+            assertForbidden(http("PUT", "/api/admin/prices", jwt,
+                    Map.of("model", "mock", "inputPrice", "1000", "outputPrice", "2000")));
+            assertForbidden(http("GET", "/api/admin/reconcile/diffs", jwt, null));
+        }
+
+        assertForbidden(http("PATCH", "/api/dept/users/" + employee.identity().user() + "/quota",
+                employee.jwt(), Map.of("version", 0, "delta", 100L)));
+        assertForbidden(http("PATCH", "/api/dept/users/" + foreignUser.identity().user() + "/quota",
+                leader.jwt(), Map.of("version", 0, "delta", 100L)));
+    }
+
+    @Test
     void createsKeyOnceScopesOwnershipAndRevokesWarmCacheDuringRedisOutage() throws Exception {
         var employee = login(1);
         var other = login(1);
@@ -178,6 +211,11 @@ class AdminConsoleIT extends DatabaseIntegrationSupport {
     private JsonNode read(HttpResponse<String> response, int code) throws Exception {
         assertEquals(code, response.statusCode());
         return json.readTree(response.body());
+    }
+
+    private void assertForbidden(HttpResponse<String> response) throws Exception {
+        assertEquals(403, response.statusCode());
+        assertEquals("forbidden", json.readTree(response.body()).path("error").path("code").asText());
     }
 
     private HttpResponse<String> http(String method, String path, String token, Object input) throws Exception {

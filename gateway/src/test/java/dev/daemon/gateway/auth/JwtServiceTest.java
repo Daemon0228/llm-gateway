@@ -55,6 +55,8 @@ class JwtServiceTest {
                 .encodeToString("{\"alg\":\"none\",\"typ\":\"JWT\"}".getBytes(StandardCharsets.UTF_8));
         assertThrows(GatewayException.class,
                 () -> jwt.verifyUserId("Bearer " + noneHeader + "." + parts[1] + "." + parts[2]));
+        assertThrows(GatewayException.class,
+                () -> jwt.verifyUserId("Bearer " + noneHeader + "." + parts[1] + "."));
     }
 
     @Test

@@ -126,6 +126,7 @@ GitHub Actions 配置执行 Java 21 的 `mvn verify`，随后构建 Compose 并�
 - [M6 讲解与验收记录](docs/milestones/M6.md)
 - [M7 讲解与验收记录](docs/milestones/M7.md)
 - [M8 讲解与验收记录](docs/milestones/M8.md)
+- [第一阶段安全自查记录](docs/security-review.md)
 - [设计决策](docs/decisions.md)
 - [58 道自行作答的学习问题](docs/STUDY_GUIDE_AND_INTERVIEW_QA.md)
 
