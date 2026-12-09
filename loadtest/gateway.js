@@ -8,7 +8,8 @@ const rate = Number(__ENV.LOAD_RATE);
 const vus = Number(__ENV.LOAD_VUS);
 const duration = __ENV.LOAD_DURATION + 's';
 const stream = mode === 'stream';
-const tight = mode === 'quota';
+const tight = mode === 'quota' || mode === 'dept_quota';
+const expectedRejectionCode = mode === 'dept_quota' ? 'insufficient_department_quota' : 'insufficient_key_quota';
 
 const scenarios = {
   rate: {
@@ -17,6 +18,7 @@ const scenarios = {
   },
   stream: { executor: 'constant-vus', vus, duration, gracefulStop: '36s' },
   quota: { executor: 'per-vu-iterations', vus, iterations: 1, maxDuration: '45s' },
+  dept_quota: { executor: 'per-vu-iterations', vus, iterations: 1, maxDuration: '45s' },
 };
 
 export const options = {
@@ -59,7 +61,7 @@ export default function () {
   let denied = false;
   try {
     if (response.status === 200) ok = stream ? validStream(response.body) : validUsage(response.json().usage);
-    if (tight && response.status === 402) denied = response.json().error?.code === 'insufficient_key_quota';
+    if (tight && response.status === 402) denied = response.json().error?.code === expectedRejectionCode;
   } catch {
     // A malformed or truncated response is included in failed checks.
   }

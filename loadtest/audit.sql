@@ -31,6 +31,19 @@ UNION ALL SELECT 'account_ledger_mismatches', COUNT(*)
     FROM quota_accounts a LEFT JOIN ledger_totals l ON l.account_id = a.id
     WHERE a.quota <> COALESCE(l.available, 0) OR a.frozen_quota <> COALESCE(l.frozen, 0)
         OR a.used_quota <> COALESCE(l.used, 0)
+UNION ALL SELECT 'dept_user_settle_mismatches', COUNT(*)
+    FROM departments d
+    LEFT JOIN (
+        SELECT a.owner_id AS dept_id, SUM(-(l.delta_available + l.delta_frozen)) AS total_settled
+        FROM quota_accounts a JOIN quota_ledger l ON l.account_id = a.id
+        WHERE a.owner_type = 1 AND l.type = 'SETTLE' GROUP BY a.owner_id
+    ) ds ON ds.dept_id = d.id
+    LEFT JOIN (
+        SELECT u.dept_id, SUM(-(l.delta_available + l.delta_frozen)) AS total_settled
+        FROM users u JOIN quota_ledger l ON l.account_id = u.account_id
+        WHERE l.type = 'SETTLE' GROUP BY u.dept_id
+    ) us ON us.dept_id = d.id
+    WHERE COALESCE(ds.total_settled, 0) <> COALESCE(us.total_settled, 0)
 UNION ALL SELECT 'request_logs', COUNT(*) FROM request_logs
 UNION ALL SELECT 'success_logs', COUNT(*) FROM request_logs WHERE status_code = 200
 UNION ALL SELECT 'success_logs_without_matching_bill', COUNT(*)

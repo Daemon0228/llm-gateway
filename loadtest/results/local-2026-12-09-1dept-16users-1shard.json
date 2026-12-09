@@ -1,0 +1,432 @@
+{
+  "recordedAt": "2026-12-09T11:44:41+08:00",
+  "environment": {
+    "host": "Windows-10-10.0.26300-SP0",
+    "logicalCpu": 16,
+    "docker": "29.10.1/16 CPUs/7898066944 bytes",
+    "commit": "b7ec65973833e1eda5f1fba2620c5b97403748a5",
+    "k6": "k6.exe v2.4.0 (commit/dd9395906d, go1.26.11, windows/amd64)"
+  },
+  "workload": {
+    "mockDelayMs": 200,
+    "mockChunkIntervalMs": 50,
+    "mockChunks": 5,
+    "secondsPerSample": 20,
+    "rates": [
+      10,
+      20,
+      30,
+      40,
+      60,
+      80,
+      120,
+      160,
+      240,
+      320,
+      480,
+      640,
+      800
+    ],
+    "streamVus": [
+      16,
+      32,
+      64,
+      128,
+      256,
+      512
+    ],
+    "costMicro": 5,
+    "departmentCount": 1,
+    "usersPerDepartment": 16,
+    "deptShards": 1
+  },
+  "latencyDeltaMs": {
+    "med": 61.574,
+    "p(99)": 237.563
+  },
+  "stages": [
+    {
+      "durationMs": 5155.4443,
+      "requests": 100,
+      "successful": 100,
+      "quotaRejected": 0,
+      "droppedIterations": 0,
+      "httpFailureRate": 0,
+      "latencyMs": {
+        "p(99)": 208.11068100000017,
+        "max": 242.1054,
+        "med": 205.1403,
+        "p(95)": 206.240015
+      },
+      "name": "warm-mock",
+      "targetRate": 20,
+      "configuredVus": 50,
+      "durationSeconds": 5,
+      "observedMockStreams": 0,
+      "streamSamples": 0,
+      "completedPerSecond": 19.4,
+      "scheduledRequests": 100,
+      "passed": true
+    },
+    {
+      "durationMs": 20195.499,
+      "requests": 300,
+      "successful": 300,
+      "quotaRejected": 0,
+      "droppedIterations": 0,
+      "httpFailureRate": 0,
+      "latencyMs": {
+        "med": 255.7507,
+        "p(95)": 324.47429,
+        "p(99)": 460.62071599999985,
+        "max": 507.8957
+      },
+      "name": "warm-gateway",
+      "targetRate": 15,
+      "configuredVus": 50,
+      "durationSeconds": 20,
+      "observedMockStreams": 0,
+      "streamSamples": 0,
+      "completedPerSecond": 14.85,
+      "scheduledRequests": 300,
+      "passed": true
+    },
+    {
+      "durationMs": 20153.5341,
+      "requests": 400,
+      "successful": 400,
+      "quotaRejected": 0,
+      "droppedIterations": 0,
+      "httpFailureRate": 0,
+      "latencyMs": {
+        "med": 202.5232,
+        "p(95)": 203.40397000000002,
+        "p(99)": 203.858748,
+        "max": 206.9694
+      },
+      "name": "direct",
+      "targetRate": 20,
+      "configuredVus": 50,
+      "durationSeconds": 20,
+      "observedMockStreams": 0,
+      "streamSamples": 0,
+      "completedPerSecond": 19.85,
+      "scheduledRequests": 400,
+      "passed": true
+    },
+    {
+      "durationMs": 20208.7941,
+      "requests": 400,
+      "successful": 400,
+      "quotaRejected": 0,
+      "droppedIterations": 0,
+      "httpFailureRate": 0,
+      "latencyMs": {
+        "max": 479.4024,
+        "med": 264.09715,
+        "p(95)": 381.5322899999999,
+        "p(99)": 441.42222499999997
+      },
+      "name": "gateway",
+      "targetRate": 20,
+      "configuredVus": 50,
+      "durationSeconds": 20,
+      "observedMockStreams": 0,
+      "streamSamples": 0,
+      "completedPerSecond": 19.79,
+      "scheduledRequests": 400,
+      "passed": true
+    },
+    {
+      "durationMs": 20273.7822,
+      "requests": 201,
+      "successful": 201,
+      "quotaRejected": 0,
+      "droppedIterations": 0,
+      "httpFailureRate": 0,
+      "latencyMs": {
+        "max": 309.8018,
+        "med": 247.7483,
+        "p(95)": 273.4163,
+        "p(99)": 285.6554
+      },
+      "name": "rate-10",
+      "targetRate": 10,
+      "configuredVus": 50,
+      "durationSeconds": 20,
+      "observedMockStreams": 0,
+      "streamSamples": 0,
+      "completedPerSecond": 9.91,
+      "scheduledRequests": 200,
+      "passed": true
+    },
+    {
+      "durationMs": 20246.5426,
+      "requests": 401,
+      "successful": 401,
+      "quotaRejected": 0,
+      "droppedIterations": 0,
+      "httpFailureRate": 0,
+      "latencyMs": {
+        "p(95)": 292.7644,
+        "p(99)": 298.492,
+        "max": 305.0112,
+        "med": 251.9787
+      },
+      "name": "rate-20",
+      "targetRate": 20,
+      "configuredVus": 50,
+      "durationSeconds": 20,
+      "observedMockStreams": 0,
+      "streamSamples": 0,
+      "completedPerSecond": 19.81,
+      "scheduledRequests": 400,
+      "passed": true
+    },
+    {
+      "durationMs": 22839.3335,
+      "requests": 515,
+      "successful": 515,
+      "quotaRejected": 0,
+      "droppedIterations": 85,
+      "httpFailureRate": 0,
+      "latencyMs": {
+        "med": 2469.7178,
+        "p(95)": 2670.46187,
+        "p(99)": 2970.5988780000002,
+        "max": 3021.5617
+      },
+      "name": "rate-30",
+      "targetRate": 30,
+      "configuredVus": 60,
+      "durationSeconds": 20,
+      "observedMockStreams": 0,
+      "streamSamples": 0,
+      "completedPerSecond": 22.55,
+      "scheduledRequests": 600,
+      "passed": false
+    },
+    {
+      "durationMs": 20570.811,
+      "requests": 447,
+      "successful": 447,
+      "quotaRejected": 0,
+      "droppedIterations": 0,
+      "httpFailureRate": 0,
+      "latencyMs": {
+        "med": 704.3468,
+        "p(95)": 909.8018,
+        "p(99)": 1139.127160000001,
+        "max": 1200.0367
+      },
+      "name": "stream-16",
+      "targetRate": 0,
+      "configuredVus": 16,
+      "durationSeconds": 20,
+      "observedMockStreams": 12,
+      "streamSamples": 191,
+      "completedPerSecond": 21.73,
+      "scheduledRequests": 447,
+      "passed": true
+    },
+    {
+      "durationMs": 20911.3294,
+      "requests": 495,
+      "successful": 495,
+      "quotaRejected": 0,
+      "droppedIterations": 0,
+      "httpFailureRate": 0,
+      "latencyMs": {
+        "p(95)": 1516.4783499999999,
+        "p(99)": 1580.629838,
+        "max": 1612.63,
+        "med": 1341.2804
+      },
+      "name": "stream-32",
+      "targetRate": 0,
+      "configuredVus": 32,
+      "durationSeconds": 20,
+      "observedMockStreams": 14,
+      "streamSamples": 194,
+      "completedPerSecond": 23.67,
+      "scheduledRequests": 495,
+      "passed": true
+    },
+    {
+      "durationMs": 22031.8665,
+      "requests": 535,
+      "successful": 535,
+      "quotaRejected": 0,
+      "droppedIterations": 0,
+      "httpFailureRate": 0,
+      "latencyMs": {
+        "max": 3271.69,
+        "med": 2612.179,
+        "p(95)": 2832.88229,
+        "p(99)": 3182.6223959999993
+      },
+      "name": "stream-64",
+      "targetRate": 0,
+      "configuredVus": 64,
+      "durationSeconds": 20,
+      "observedMockStreams": 13,
+      "streamSamples": 204,
+      "completedPerSecond": 24.28,
+      "scheduledRequests": 535,
+      "passed": true
+    },
+    {
+      "durationMs": 24158.2763,
+      "requests": 600,
+      "successful": 600,
+      "quotaRejected": 0,
+      "droppedIterations": 0,
+      "httpFailureRate": 0,
+      "latencyMs": {
+        "med": 5081.00965,
+        "p(95)": 5473.86938,
+        "p(99)": 7272.862986,
+        "max": 7330.4916
+      },
+      "name": "stream-128",
+      "targetRate": 0,
+      "configuredVus": 128,
+      "durationSeconds": 20,
+      "observedMockStreams": 15,
+      "streamSamples": 224,
+      "completedPerSecond": 24.84,
+      "scheduledRequests": 600,
+      "passed": true
+    },
+    {
+      "durationMs": 28664.3313,
+      "requests": 655,
+      "successful": 619,
+      "quotaRejected": 0,
+      "droppedIterations": 0,
+      "httpFailureRate": 0.0549618320610687,
+      "latencyMs": {
+        "med": 9440.0533,
+        "p(95)": 15722.39045,
+        "p(99)": 17228.40468600001,
+        "max": 18910.2247
+      },
+      "name": "stream-256",
+      "targetRate": 0,
+      "configuredVus": 256,
+      "durationSeconds": 20,
+      "observedMockStreams": 24,
+      "streamSamples": 263,
+      "completedPerSecond": 21.59,
+      "scheduledRequests": 655,
+      "passed": false
+    },
+    {
+      "durationMs": 2107.2588,
+      "requests": 100,
+      "successful": 50,
+      "quotaRejected": 50,
+      "droppedIterations": 0,
+      "httpFailureRate": 0,
+      "latencyMs": {
+        "max": 2100.8121,
+        "med": 1148.68575,
+        "p(95)": 2016.72887,
+        "p(99)": 2081.29128
+      },
+      "name": "quota",
+      "targetRate": 0,
+      "configuredVus": 100,
+      "durationSeconds": 0,
+      "observedMockStreams": 0,
+      "streamSamples": 0,
+      "completedPerSecond": 23.73,
+      "scheduledRequests": 100,
+      "passed": true
+    },
+    {
+      "durationMs": 2008.894,
+      "requests": 100,
+      "successful": 50,
+      "quotaRejected": 50,
+      "droppedIterations": 0,
+      "httpFailureRate": 0,
+      "latencyMs": {
+        "p(95)": 1906.0035099999998,
+        "p(99)": 1982.629529,
+        "max": 2001.5612,
+        "med": 1055.42185
+      },
+      "name": "dept-quota",
+      "targetRate": 0,
+      "configuredVus": 100,
+      "durationSeconds": 0,
+      "observedMockStreams": 0,
+      "streamSamples": 0,
+      "completedPerSecond": 24.89,
+      "scheduledRequests": 100,
+      "passed": true
+    }
+  ],
+  "audit": {
+    "settled_bills": 4613,
+    "pending_bills": 0,
+    "refunded_bills": 0,
+    "settled_cost_micro": 23065,
+    "wrong_bill_costs": 0,
+    "insufficient_mock_reservations": 0,
+    "settlement_bill_mismatches": 0,
+    "orphan_request_entries": 0,
+    "negative_account_balances": 0,
+    "negative_intermediate_balances": 0,
+    "nonzero_frozen_accounts": 0,
+    "account_ledger_mismatches": 0,
+    "dept_user_settle_mismatches": 0,
+    "request_logs": 4713,
+    "success_logs": 4613,
+    "success_logs_without_matching_bill": 0,
+    "duplicate_request_logs": 0,
+    "settled_bills_without_logs": 0,
+    "verifiedDeptShards": 1,
+    "primaryDepartment": {
+      "remaining": 9977185,
+      "rebalanceLedgerRows": 0
+    },
+    "chargeShards": {
+      "fastPath": 4613,
+      "slowPathAttempts": 0,
+      "slowPathRebalances": 0,
+      "slowPathRatio": 0.0
+    },
+    "mysqlRowLocks": {
+      "Innodb_row_lock_time": 2362356,
+      "Innodb_row_lock_time_max": 1363,
+      "Innodb_row_lock_waits": 7736
+    },
+    "mysqlDurability": {
+      "innodb_flush_log_at_trx_commit": "1",
+      "log_bin": "ON",
+      "sync_binlog": "1"
+    },
+    "tight_key_remaining": 0,
+    "tight_key_used": 250,
+    "tight_key_bills": 50,
+    "tight_key_rejections_logged": 50,
+    "writer": {
+      "written": 4713,
+      "droppedFull": 0,
+      "droppedClosed": 0,
+      "droppedWrite": 0,
+      "unflushed": 0
+    },
+    "tightDepartment": {
+      "remaining": 0,
+      "used": 250,
+      "bills": 50,
+      "rejectionsLogged": 50,
+      "rebalanceLedgerRows": 0
+    },
+    "expected_bills_from_http": 4613,
+    "passed": true
+  }
+}

@@ -1,0 +1,402 @@
+{
+  "recordedAt": "2026-12-09T11:56:13+08:00",
+  "environment": {
+    "host": "Windows-10-10.0.26300-SP0",
+    "logicalCpu": 16,
+    "docker": "29.10.1/16 CPUs/7898066944 bytes",
+    "commit": "b7ec65973833e1eda5f1fba2620c5b97403748a5",
+    "k6": "k6.exe v2.4.0 (commit/dd9395906d, go1.26.11, windows/amd64)"
+  },
+  "workload": {
+    "mockDelayMs": 200,
+    "mockChunkIntervalMs": 50,
+    "mockChunks": 5,
+    "secondsPerSample": 20,
+    "rates": [
+      10,
+      20,
+      30,
+      40,
+      60,
+      80,
+      120,
+      160,
+      240,
+      320,
+      480,
+      640,
+      800
+    ],
+    "streamVus": [
+      16,
+      32,
+      64,
+      128,
+      256,
+      512
+    ],
+    "costMicro": 5,
+    "departmentCount": 1,
+    "usersPerDepartment": 1,
+    "deptShards": 8
+  },
+  "latencyDeltaMs": {
+    "med": 56.298,
+    "p(99)": 261.849
+  },
+  "stages": [
+    {
+      "durationMs": 5206.1819,
+      "requests": 101,
+      "successful": 101,
+      "quotaRejected": 0,
+      "droppedIterations": 0,
+      "httpFailureRate": 0,
+      "latencyMs": {
+        "max": 269.0229,
+        "med": 205.2831,
+        "p(95)": 207.7572,
+        "p(99)": 221.2783
+      },
+      "name": "warm-mock",
+      "targetRate": 20,
+      "configuredVus": 50,
+      "durationSeconds": 5,
+      "observedMockStreams": 0,
+      "streamSamples": 0,
+      "completedPerSecond": 19.4,
+      "scheduledRequests": 100,
+      "passed": true
+    },
+    {
+      "durationMs": 20273.9244,
+      "requests": 301,
+      "successful": 301,
+      "quotaRejected": 0,
+      "droppedIterations": 0,
+      "httpFailureRate": 0,
+      "latencyMs": {
+        "max": 511.6074,
+        "med": 257.5678,
+        "p(95)": 338.1894,
+        "p(99)": 397.6267
+      },
+      "name": "warm-gateway",
+      "targetRate": 15,
+      "configuredVus": 50,
+      "durationSeconds": 20,
+      "observedMockStreams": 0,
+      "streamSamples": 0,
+      "completedPerSecond": 14.85,
+      "scheduledRequests": 300,
+      "passed": true
+    },
+    {
+      "durationMs": 20204.6035,
+      "requests": 401,
+      "successful": 401,
+      "quotaRejected": 0,
+      "droppedIterations": 0,
+      "httpFailureRate": 0,
+      "latencyMs": {
+        "p(95)": 203.5291,
+        "p(99)": 204.2097,
+        "max": 205.6239,
+        "med": 202.6827
+      },
+      "name": "direct",
+      "targetRate": 20,
+      "configuredVus": 50,
+      "durationSeconds": 20,
+      "observedMockStreams": 0,
+      "streamSamples": 0,
+      "completedPerSecond": 19.85,
+      "scheduledRequests": 400,
+      "passed": true
+    },
+    {
+      "durationMs": 20242.9081,
+      "requests": 401,
+      "successful": 401,
+      "quotaRejected": 0,
+      "droppedIterations": 0,
+      "httpFailureRate": 0,
+      "latencyMs": {
+        "med": 258.9805,
+        "p(95)": 364.0968,
+        "p(99)": 466.0585,
+        "max": 490.8245
+      },
+      "name": "gateway",
+      "targetRate": 20,
+      "configuredVus": 50,
+      "durationSeconds": 20,
+      "observedMockStreams": 0,
+      "streamSamples": 0,
+      "completedPerSecond": 19.81,
+      "scheduledRequests": 400,
+      "passed": true
+    },
+    {
+      "durationMs": 20151.5953,
+      "requests": 200,
+      "successful": 200,
+      "quotaRejected": 0,
+      "droppedIterations": 0,
+      "httpFailureRate": 0,
+      "latencyMs": {
+        "med": 247.23610000000002,
+        "p(95)": 275.40842499999997,
+        "p(99)": 292.470779,
+        "max": 331.9259
+      },
+      "name": "rate-10",
+      "targetRate": 10,
+      "configuredVus": 50,
+      "durationSeconds": 20,
+      "observedMockStreams": 0,
+      "streamSamples": 0,
+      "completedPerSecond": 9.92,
+      "scheduledRequests": 200,
+      "passed": true
+    },
+    {
+      "durationMs": 20195.1635,
+      "requests": 400,
+      "successful": 400,
+      "quotaRejected": 0,
+      "droppedIterations": 0,
+      "httpFailureRate": 0,
+      "latencyMs": {
+        "med": 251.48815000000002,
+        "p(95)": 294.7847899999999,
+        "p(99)": 316.47603599999997,
+        "max": 325.7765
+      },
+      "name": "rate-20",
+      "targetRate": 20,
+      "configuredVus": 50,
+      "durationSeconds": 20,
+      "observedMockStreams": 0,
+      "streamSamples": 0,
+      "completedPerSecond": 19.81,
+      "scheduledRequests": 400,
+      "passed": true
+    },
+    {
+      "durationMs": 21952.0085,
+      "requests": 516,
+      "successful": 516,
+      "quotaRejected": 0,
+      "droppedIterations": 85,
+      "httpFailureRate": 0,
+      "latencyMs": {
+        "med": 2432.3431,
+        "p(95)": 2682.695625,
+        "p(99)": 2748.65991,
+        "max": 3295.8998
+      },
+      "name": "rate-30",
+      "targetRate": 30,
+      "configuredVus": 60,
+      "durationSeconds": 20,
+      "observedMockStreams": 0,
+      "streamSamples": 0,
+      "completedPerSecond": 23.51,
+      "scheduledRequests": 600,
+      "passed": false
+    },
+    {
+      "durationMs": 20596.4144,
+      "requests": 470,
+      "successful": 470,
+      "quotaRejected": 0,
+      "droppedIterations": 0,
+      "httpFailureRate": 0,
+      "latencyMs": {
+        "med": 685.62345,
+        "p(95)": 776.580515,
+        "p(99)": 895.7732200000002,
+        "max": 1027.0074
+      },
+      "name": "stream-16",
+      "targetRate": 0,
+      "configuredVus": 16,
+      "durationSeconds": 20,
+      "observedMockStreams": 13,
+      "streamSamples": 190,
+      "completedPerSecond": 22.82,
+      "scheduledRequests": 470,
+      "passed": true
+    },
+    {
+      "durationMs": 20858.8076,
+      "requests": 518,
+      "successful": 518,
+      "quotaRejected": 0,
+      "droppedIterations": 0,
+      "httpFailureRate": 0,
+      "latencyMs": {
+        "med": 1262.6819,
+        "p(95)": 1390.611065,
+        "p(99)": 1496.6004719999999,
+        "max": 1601.8304
+      },
+      "name": "stream-32",
+      "targetRate": 0,
+      "configuredVus": 32,
+      "durationSeconds": 20,
+      "observedMockStreams": 13,
+      "streamSamples": 193,
+      "completedPerSecond": 24.83,
+      "scheduledRequests": 518,
+      "passed": true
+    },
+    {
+      "durationMs": 21917.3191,
+      "requests": 534,
+      "successful": 534,
+      "quotaRejected": 0,
+      "droppedIterations": 0,
+      "httpFailureRate": 0,
+      "latencyMs": {
+        "med": 2603.7759,
+        "p(95)": 2886.4781599999997,
+        "p(99)": 2979.940956,
+        "max": 3066.8554
+      },
+      "name": "stream-64",
+      "targetRate": 0,
+      "configuredVus": 64,
+      "durationSeconds": 20,
+      "observedMockStreams": 15,
+      "streamSamples": 204,
+      "completedPerSecond": 24.36,
+      "scheduledRequests": 534,
+      "passed": true
+    },
+    {
+      "durationMs": 24087.6171,
+      "requests": 597,
+      "successful": 597,
+      "quotaRejected": 0,
+      "droppedIterations": 0,
+      "httpFailureRate": 0,
+      "latencyMs": {
+        "med": 5007.2367,
+        "p(95)": 5431.6376,
+        "p(99)": 7281.3955879999985,
+        "max": 7378.0509
+      },
+      "name": "stream-128",
+      "targetRate": 0,
+      "configuredVus": 128,
+      "durationSeconds": 20,
+      "observedMockStreams": 15,
+      "streamSamples": 222,
+      "completedPerSecond": 24.78,
+      "scheduledRequests": 597,
+      "passed": true
+    },
+    {
+      "durationMs": 28558.857,
+      "requests": 730,
+      "successful": 690,
+      "quotaRejected": 0,
+      "droppedIterations": 0,
+      "httpFailureRate": 0.0547945205479452,
+      "latencyMs": {
+        "med": 9088.04365,
+        "p(95)": 14321.62146,
+        "p(99)": 14365.969889,
+        "max": 14504.8368
+      },
+      "name": "stream-256",
+      "targetRate": 0,
+      "configuredVus": 256,
+      "durationSeconds": 20,
+      "observedMockStreams": 79,
+      "streamSamples": 264,
+      "completedPerSecond": 24.16,
+      "scheduledRequests": 730,
+      "passed": false
+    },
+    {
+      "durationMs": 2159.2943,
+      "requests": 100,
+      "successful": 50,
+      "quotaRejected": 50,
+      "droppedIterations": 0,
+      "httpFailureRate": 0,
+      "latencyMs": {
+        "med": 1153.7992,
+        "p(95)": 2061.682335,
+        "p(99)": 2135.602518,
+        "max": 2156.3844
+      },
+      "name": "quota",
+      "targetRate": 0,
+      "configuredVus": 100,
+      "durationSeconds": 0,
+      "observedMockStreams": 0,
+      "streamSamples": 0,
+      "completedPerSecond": 23.16,
+      "scheduledRequests": 100,
+      "passed": true
+    }
+  ],
+  "audit": {
+    "settled_bills": 4677,
+    "pending_bills": 0,
+    "refunded_bills": 0,
+    "settled_cost_micro": 23385,
+    "wrong_bill_costs": 0,
+    "insufficient_mock_reservations": 0,
+    "settlement_bill_mismatches": 0,
+    "orphan_request_entries": 0,
+    "negative_account_balances": 0,
+    "negative_intermediate_balances": 0,
+    "nonzero_frozen_accounts": 0,
+    "account_ledger_mismatches": 0,
+    "dept_user_settle_mismatches": 0,
+    "request_logs": 4727,
+    "success_logs": 4677,
+    "success_logs_without_matching_bill": 0,
+    "duplicate_request_logs": 0,
+    "settled_bills_without_logs": 0,
+    "verifiedDeptShards": 8,
+    "primaryDepartment": {
+      "remaining": 9976615,
+      "rebalanceLedgerRows": 0
+    },
+    "chargeShards": {
+      "fastPath": 4677,
+      "slowPathAttempts": 0,
+      "slowPathRebalances": 0,
+      "slowPathRatio": 0.0
+    },
+    "mysqlRowLocks": {
+      "Innodb_row_lock_time": 2297265,
+      "Innodb_row_lock_time_max": 625,
+      "Innodb_row_lock_waits": 7516
+    },
+    "mysqlDurability": {
+      "innodb_flush_log_at_trx_commit": "1",
+      "log_bin": "ON",
+      "sync_binlog": "1"
+    },
+    "tight_key_remaining": 0,
+    "tight_key_used": 250,
+    "tight_key_bills": 50,
+    "tight_key_rejections_logged": 50,
+    "writer": {
+      "written": 4727,
+      "droppedFull": 0,
+      "droppedClosed": 0,
+      "droppedWrite": 0,
+      "unflushed": 0
+    },
+    "expected_bills_from_http": 4677,
+    "passed": true
+  }
+}
