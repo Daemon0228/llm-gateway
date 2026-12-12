@@ -201,6 +201,10 @@ class BatchAndFaultIT extends GatewayFixtures {
         var compact = json.readTree(unchanged.body());
         assertEquals("SUCCEEDED", compact.at("/items/0/status").asText());
         assertTrue(compact.at("/items/0/result").isNull());
+        assertEquals("56", compact.required("costMicro").textValue());
+        assertEquals("0", compact.required("frozenMicro").textValue());
+        assertEquals("28", compact.at("/items/0/costMicro").textValue());
+        assertEquals("SETTLED", compact.at("/items/0/billingStatus").asText());
         var changed = call("batches/" + id + "?knownSucceeded=1", null, user.key(), null);
         assertEquals(200, changed.statusCode(), changed.body());
         assertEquals(result, json.readTree(changed.body()));
@@ -496,10 +500,23 @@ class BatchAndFaultIT extends GatewayFixtures {
         assertTrue(items.stream().allMatch(item -> "PENDING".equals(item.status())));
         var retryId = items.stream().filter(item -> item.attempts() == 1).findFirst().orElseThrow().requestId();
         assertEquals(java.util.List.of(retryId), batches.pendingReservations(job));
+        long amount = count("SELECT pre_charged FROM billing_records WHERE request_id=?", retryId);
+        assertTrue(amount > 0);
+        var pending = progress(job);
+        assertEquals(Long.toString(amount), pending.required("frozenMicro").textValue());
+        assertEquals("0", pending.required("costMicro").textValue());
         assertEquals(200, call("batches/" + job + "/cancel", "{}", user.key(), null).statusCode());
         assertEquals(200, call("batches/" + job + "/cancel", "{}", user.key(), null).statusCode());
         assertTrue(batches.itemProgress(job, false).stream().allMatch(item -> "CANCELLED".equals(item.status())));
         assertTrue(batches.pendingReservations(job).isEmpty());
+        var cancelled = progress(job);
+        assertEquals("0", cancelled.required("frozenMicro").textValue());
+        assertEquals("0", cancelled.required("costMicro").textValue());
+        for (var item : cancelled.required("items")) {
+            assertEquals(item.get("requestId").asText().equals(retryId) ? "RELEASED" : "NONE",
+                    item.required("billingStatus").asText());
+            assertTrue(item.required("costMicro").isNull());
+        }
         assertEquals(1, count("SELECT COUNT(*) FROM billing_records WHERE user_id=?", user.user()));
         assertEquals(1, count("SELECT COUNT(*) FROM billing_records WHERE user_id=? AND status=3", user.user()));
         assertEquals(2, count("SELECT COUNT(*) FROM quota_ledger WHERE request_id=? AND type='RELEASE'", retryId));

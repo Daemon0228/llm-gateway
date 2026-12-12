@@ -12,6 +12,7 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -32,11 +33,14 @@ public class BatchController {
         this.json = json;
     }
 
-    public record ItemView(String requestId, String status, int attempts, JsonNode result, String error) {}
-    public record Progress(String id, String status, int total, int succeeded, int failed, List<ItemView> items) {}
+    // 微元按十进制字符串输出，避免浏览器解析大额整数时舍入。
+    public record ItemView(String requestId, String status, int attempts, JsonNode result, String error,
+                           String billingStatus, String costMicro, String frozenMicro) {}
+    public record Progress(String id, String status, int total, int succeeded, int failed, List<ItemView> items,
+                           String costMicro, String frozenMicro) {}
     public record History(List<BatchMapper.Summary> items, String nextCursor) {}
 
-    @io.swagger.v3.oas.annotations.Operation(summary = "List the current user's batches, newest first")
+    @io.swagger.v3.oas.annotations.Operation(summary = "按时间倒序分页查询本人批次")
     @GetMapping
     @Transactional(readOnly = true)
     public History history(@RequestAttribute(SkKeyFilter.PRINCIPAL) TokenPrincipal principal,
@@ -89,7 +93,7 @@ public class BatchController {
     public Progress progress(@RequestAttribute(SkKeyFilter.PRINCIPAL) TokenPrincipal principal,
                              @PathVariable String id,
                              @io.swagger.v3.oas.annotations.Parameter(description =
-                                     "When equal to the current succeeded count, item result fields are null")
+                                     "与当前成功数相同时省略结果正文，仍返回每项状态与最新账务")
                              @RequestParam(required = false) Integer knownSucceeded) {
         if (knownSucceeded != null && (knownSucceeded < 0 || knownSucceeded > 100)) {
             throw new GatewayException(400, "invalid_batch_progress", "Use a knownSucceeded count of 0 to 100");
@@ -97,16 +101,22 @@ public class BatchController {
         var job = batches.owned(id, principal.userId());
         if (job == null) { throw missing(); }
         var views = new ArrayList<ItemView>();
+        BigInteger settled = BigInteger.ZERO;
+        BigInteger frozen = BigInteger.ZERO;
         boolean includeResults = knownSucceeded == null || knownSucceeded != job.succeeded();
         for (var item : batches.itemProgress(id, includeResults)) {
+            if (item.costMicro() != null) { settled = settled.add(BigInteger.valueOf(item.costMicro())); }
+            if (item.frozenMicro() != null) { frozen = frozen.add(BigInteger.valueOf(item.frozenMicro())); }
             try {
                 views.add(new ItemView(item.requestId(), item.status(), item.attempts(),
-                        item.result() == null ? null : json.readTree(item.result()), item.error()));
+                        item.result() == null ? null : json.readTree(item.result()), item.error(),
+                        item.billingStatus(), decimal(item.costMicro()), decimal(item.frozenMicro())));
             } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
                 throw new IllegalStateException("Invalid stored batch result");
             }
         }
-        return new Progress(job.id(), job.status(), job.total(), job.succeeded(), job.failed(), views);
+        return new Progress(job.id(), job.status(), job.total(), job.succeeded(), job.failed(), views,
+                settled.toString(), frozen.toString());
     }
 
     @io.swagger.v3.oas.annotations.Operation(summary = "取消未开始的请求，运行中的请求仍会结算")
@@ -125,6 +135,7 @@ public class BatchController {
         return Map.of("id", job.id(), "status", "CANCELLED");
     }
 
+    private static String decimal(Long amount) { return amount == null ? null : amount.toString(); }
     private static GatewayException missing() { return new GatewayException(404, "batch_not_found", "Batch not found"); }
     private static String uuid() { return UUID.randomUUID().toString().replace("-", ""); }
 }

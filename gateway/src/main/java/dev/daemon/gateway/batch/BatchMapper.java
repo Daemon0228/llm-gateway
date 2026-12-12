@@ -10,7 +10,8 @@ public interface BatchMapper {
     record Summary(String id, String status, int total, int succeeded, int failed, LocalDateTime createdAt) {}
     record Item(long id, String jobId, String requestId, String body, String status, int attempts,
                 String result, String error) {}
-    record ItemProgress(String requestId, String status, int attempts, String result, String error) {}
+    record ItemProgress(String requestId, String status, int attempts, String result, String error,
+                        String billingStatus, Long costMicro, Long frozenMicro) {}
     record Ticket(long id, int generation) {}
 
     @Insert("""
@@ -64,9 +65,16 @@ public interface BatchMapper {
 
     @Select("""
         <script>
-        SELECT request_id,status,attempts,
-        <choose><when test="includeResults">result</when><otherwise>NULL AS result</otherwise></choose>,error
-        FROM batch_items WHERE job_id=#{job} ORDER BY id
+        SELECT i.request_id, i.status, i.attempts,
+          <choose><when test="includeResults">i.result</when><otherwise>NULL AS result</otherwise></choose>, i.error,
+          CASE b.status WHEN 1 THEN 'RESERVED' WHEN 2 THEN 'SETTLED' WHEN 3 THEN 'RELEASED'
+                        ELSE 'NONE' END AS billing_status,
+          CASE WHEN b.status=2 THEN b.actual_cost END AS cost_micro,
+          CASE WHEN b.status=1 THEN b.pre_charged END AS frozen_micro
+        FROM batch_items i
+        JOIN batch_jobs j ON j.id=i.job_id
+        LEFT JOIN billing_records b ON b.request_id=i.request_id AND b.user_id=j.user_id AND b.token_id=j.token_id
+        WHERE i.job_id=#{job} ORDER BY i.id
         </script>
         """)
     List<ItemProgress> itemProgress(String job, boolean includeResults);
