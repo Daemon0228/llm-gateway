@@ -48,7 +48,7 @@ public class TokenCache {
     public void put(String hash, TokenPrincipal principal) {
         if (bypassing(hash)) { return; }
         try {
-            redis.opsForValue().set(key(hash), json.writeValueAsString(principal), Duration.ofSeconds(60));
+            redis.opsForValue().set(key(hash), json.writeValueAsString(principal), Duration.ofSeconds(5));
         } catch (DataAccessException | JsonProcessingException unavailable) {
             LOG.warn("Authentication cache could not be updated");
         }
@@ -60,10 +60,10 @@ public class TokenCache {
                 redis.delete(key(hash));
                 bypass.remove(hash);
             } catch (DataAccessException unavailable) {
-                // Redis 恢复后旧值可能还在，单实例暂时绕过该 Key 的缓存直到旧值到期。
+                // 删除失败时本实例绕过缓存，其他实例最多保留一个短 TTL。
                 long now = System.nanoTime();
                 bypass.entrySet().removeIf(e -> now - e.getValue() >= 0);
-                bypass.put(hash, now + Duration.ofSeconds(65).toNanos());
+                bypass.put(hash, now + Duration.ofSeconds(6).toNanos());
                 LOG.warn("Authentication cache invalidation failed; bypassing the stale entry");
             }
             return null;
@@ -78,5 +78,5 @@ public class TokenCache {
         return false;
     }
 
-    private String key(String hash) { return "auth:token:" + hash; }
+    private String key(String hash) { return "auth:v2:token:" + hash; }
 }

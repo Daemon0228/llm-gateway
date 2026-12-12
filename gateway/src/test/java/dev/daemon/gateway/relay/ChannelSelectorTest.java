@@ -65,6 +65,30 @@ class ChannelSelectorTest {
         assertEquals(4, mapper.reads);
     }
 
+    @Test
+    void saturatedChannelSkipsToBackupAndBatchLeavesRoomForInteractiveRequests() {
+        mapper.channels = List.of(channel(1, 10, 1), channel(2, 1, 1));
+        var limited = new ChannelSelector(mapper,
+                new RoutingSettings(4, 1, 50, Duration.ofSeconds(5), Duration.ofSeconds(60)),
+                dev.daemon.gateway.metrics.GatewayMetrics.noop(), time::get, 2);
+        var batch = limited.select("default", "mock", Set.of(), new Random(), true);
+        assertEquals(1, batch.channel().id());
+        assertNull(limited.select("default", "mock", Set.of(2L), new Random(), true));
+        var live = limited.select("default", "mock", Set.of());
+        assertEquals(1, live.channel().id());
+        limited.configurationChanged(1);
+        var backup = limited.select("default", "mock", Set.of());
+        assertEquals(2, backup.channel().id());
+        assertNull(limited.select("default", "mock", Set.of(2L)));
+        assertEquals("CLOSED", limited.circuitState(1));
+        batch.complete(NEUTRAL);
+        live.complete(SUCCESS);
+        backup.complete(SUCCESS);
+        var next = limited.select("default", "mock", Set.of(), new Random(), true);
+        assertEquals(1, next.channel().id());
+        next.complete(SUCCESS);
+    }
+
     private Channel channel(long id, int priority, int weight) {
         return new Channel(id, null, null, priority, weight);
     }

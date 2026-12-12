@@ -2,7 +2,6 @@ package dev.daemon.gateway.billing;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -16,7 +15,6 @@ public class SweepJob {
         this.charges = charges;
     }
 
-    @Scheduled(cron = "${gateway.billing.sweep-cron:0 * * * * *}")
     public void sweep() {
         String cursor = "";
         while (true) {

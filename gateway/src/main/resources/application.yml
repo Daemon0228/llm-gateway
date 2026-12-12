@@ -5,6 +5,16 @@ gateway:
     # V2 迁移不会自动拆分存量部门（存量部门保持 k=1）；修改此配置只影响此后新建的部门。
     dept-shards: ${DEPT_SHARDS:8}
 spring:
+  rabbitmq:
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    connection-timeout: 2s
+    template:
+      mandatory: true
+    listener:
+      simple:
+        acknowledge-mode: manual
+        prefetch: 1
   jackson:
     deserialization:
       accept-float-as-int: false
@@ -57,6 +67,10 @@ mybatis:
     map-underscore-to-camel-case: true
     local-cache-scope: STATEMENT
 management:
+  health:
+    rabbit:
+      # Broker 中断时仍然接收作业并提交到 MySQL。
+      enabled: false
   endpoints:
     web:
       exposure:

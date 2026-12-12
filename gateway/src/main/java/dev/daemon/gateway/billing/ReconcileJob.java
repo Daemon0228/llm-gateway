@@ -2,7 +2,6 @@ package dev.daemon.gateway.billing;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -31,7 +30,6 @@ public class ReconcileJob {
         this.writeDiffs = new TransactionTemplate(transactions);
     }
 
-    @Scheduled(cron = "${gateway.billing.reconcile-cron:0 0 3 * * *}", zone = "UTC")
     public void reconcileScheduled() {
         reconcile(LocalDate.now(clock).minusDays(1));
     }

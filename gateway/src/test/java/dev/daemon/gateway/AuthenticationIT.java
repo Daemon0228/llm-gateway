@@ -48,15 +48,15 @@ class AuthenticationIT extends DatabaseIntegrationSupport {
     }
 
     @Test
-    void authenticatesWithAHashAndCachesNoPlaintextKeyForSixtySeconds() throws Exception {
+    void authenticatesWithAHashAndCachesNoPlaintextKeyForFiveSeconds() throws Exception {
         var identity = identity(null);
         assertEquals(200, models("Bearer " + identity.key()).statusCode());
         assertEquals(identity.hash(), jdbc.queryForObject("SELECT key_hash FROM tokens WHERE id=?", String.class, identity.token()));
-        String cached = redis.opsForValue().get("auth:token:" + identity.hash());
+        String cached = redis.opsForValue().get("auth:v2:token:" + identity.hash());
         assertNotNull(cached);
         assertFalse(cached.contains(identity.key()));
-        Long ttl = redis.getExpire("auth:token:" + identity.hash());
-        assertTrue(ttl != null && ttl > 0 && ttl <= 60);
+        Long ttl = redis.getExpire("auth:v2:token:" + identity.hash());
+        assertTrue(ttl != null && ttl > 0 && ttl <= 5);
     }
 
     @Test
@@ -86,17 +86,17 @@ class AuthenticationIT extends DatabaseIntegrationSupport {
         jdbc.update("UPDATE tokens SET expires_at=? WHERE id=?", expiry.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")), identity.token());
         assertEquals(200, models("Bearer " + identity.key()).statusCode());
         var cachedExpiry = new com.fasterxml.jackson.databind.ObjectMapper().readTree(
-                redis.opsForValue().get("auth:token:" + identity.hash())).path("expiresAt");
+                redis.opsForValue().get("auth:v2:token:" + identity.hash())).path("expiresAt");
         assertEquals(expiry, LocalDateTime.parse(cachedExpiry.asText()));
         clock.current.updateAndGet(time -> time.plusSeconds(120));
-        assertTrue(Boolean.TRUE.equals(redis.hasKey("auth:token:" + identity.hash())));
+        assertTrue(Boolean.TRUE.equals(redis.hasKey("auth:v2:token:" + identity.hash())));
         assertEquals(401, models("Bearer " + identity.key()).statusCode());
     }
 
     @Test
     void corruptCacheFallsBackToRealMySql() throws Exception {
         var identity = identity(null);
-        redis.opsForValue().set("auth:token:" + identity.hash(), "invalid-json");
+        redis.opsForValue().set("auth:v2:token:" + identity.hash(), "invalid-json");
         assertEquals(200, models("Bearer " + identity.key()).statusCode());
     }
 

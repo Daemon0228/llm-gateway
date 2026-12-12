@@ -12,6 +12,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Semaphore;
+import org.springframework.beans.factory.annotation.Value;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
@@ -22,9 +24,34 @@ import java.util.random.RandomGenerator;
 public final class ChannelSelector {
     private static final long CACHE_TTL = Duration.ofSeconds(30).toNanos();
 
-    record Selection(Channel channel, CircuitBreaker breaker, CircuitBreaker.Permit permit) {
-        void complete(CircuitBreaker.Outcome outcome) { breaker.complete(permit, outcome); }
+    private record Capacity(Semaphore all, Semaphore background) {
+        Capacity(int max) {
+            this(new Semaphore(max), new Semaphore(max / 2));
+        }
+
+        boolean acquire(boolean batch) {
+            if (batch && !background.tryAcquire()) { return false; }
+            if (all.tryAcquire()) { return true; }
+            if (batch) { background.release(); }
+            return false;
+        }
+
+        void release(boolean batch) {
+            all.release();
+            if (batch) { background.release(); }
+        }
     }
+
+    record Selection(Channel channel, CircuitBreaker breaker, CircuitBreaker.Permit permit,
+                     Capacity capacity, boolean batch) {
+        void complete(CircuitBreaker.Outcome outcome) {
+            try { breaker.complete(permit, outcome); }
+            finally { capacity.release(batch); }
+        }
+    }
+
+    private final ConcurrentHashMap<Long, Capacity> capacities = new ConcurrentHashMap<>();
+    private final int maxInFlight;
 
     private record Route(String group, String model) { }
     private record Candidates(long loadedAt, long revision, List<Channel> channels) { }
@@ -38,15 +65,18 @@ public final class ChannelSelector {
     private final AtomicLong revision = new AtomicLong();
 
     @Autowired
-    ChannelSelector(ChannelMapper mapper, RoutingSettings settings, GatewayMetrics metrics) {
-        this(mapper, settings, metrics, System::nanoTime);
+    ChannelSelector(ChannelMapper mapper, RoutingSettings settings, GatewayMetrics metrics,
+                    @Value("${gateway.routing.max-in-flight:128}") int maxInFlight) {
+        this(mapper, settings, metrics, System::nanoTime, maxInFlight);
     }
 
     ChannelSelector(ChannelMapper mapper, RoutingSettings settings, LongSupplier time) {
-        this(mapper, settings, GatewayMetrics.noop(), time);
+        this(mapper, settings, GatewayMetrics.noop(), time, 128);
     }
 
-    ChannelSelector(ChannelMapper mapper, RoutingSettings settings, GatewayMetrics metrics, LongSupplier time) {
+    ChannelSelector(ChannelMapper mapper, RoutingSettings settings, GatewayMetrics metrics, LongSupplier time, int maxInFlight) {
+        if (maxInFlight < 1) { throw new IllegalArgumentException("Invalid channel concurrency limit"); }
+        this.maxInFlight = maxInFlight;
         this.mapper = mapper;
         this.settings = settings;
         this.metrics = metrics;
@@ -58,6 +88,10 @@ public final class ChannelSelector {
     }
 
     Selection select(String group, String model, Set<Long> excluded, RandomGenerator random) {
+        return select(group, model, excluded, random, false);
+    }
+
+    Selection select(String group, String model, Set<Long> excluded, RandomGenerator random, boolean batch) {
         var remaining = new ArrayList<>(candidates(new Route(group, model)));
         remaining.removeIf(channel -> excluded.contains(channel.id()));
         while (!remaining.isEmpty()) {
@@ -67,9 +101,13 @@ public final class ChannelSelector {
             var tier = eligible.stream().takeWhile(channel -> channel.priority() == priority).toList();
             Channel selected = weighted(tier, random);
             var breaker = breaker(selected.id());
-            var permit = breaker.tryAcquire();
-            if (permit != null) { return new Selection(selected, breaker, permit); }
-            // 半开名额可能在抽签期间被别的线程拿走。
+            // 饱和只跳过该渠道，不能占用半开探测名额或记为上游失败。
+            var capacity = capacities.computeIfAbsent(selected.id(), id -> new Capacity(maxInFlight));
+            if (capacity.acquire(batch)) {
+                var permit = breaker.tryAcquire();
+                if (permit != null) { return new Selection(selected, breaker, permit, capacity, batch); }
+                capacity.release(batch);
+            }
             remaining.remove(selected);
         }
         return null;
