@@ -19,6 +19,7 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongConsumer;
 
 @Service
 public class ChargeService {
@@ -30,6 +31,7 @@ public class ChargeService {
     private final AtomicLong fastPathReservations = new AtomicLong();
     private final AtomicLong slowPathAttempts = new AtomicLong();
     private final AtomicLong slowPathRebalances = new AtomicLong();
+    private volatile LongConsumer pendingListener = delta -> {};
 
     public ChargeService(LedgerMapper ledger, BillingMapper bills, PlatformTransactionManager transactions) {
         this.ledger = ledger;
@@ -70,9 +72,11 @@ public class ChargeService {
 
         if (Boolean.TRUE.equals(fastCommitted)) {
             fastPathReservations.incrementAndGet();
+            pendingListener.accept(1L);
             return;
         }
         rebalanceAndReserve(requestId, principal, model, pre, shards, targetIdx, fastAccounts);
+        pendingListener.accept(1L);
     }
 
     private void rebalanceAndReserve(String requestId,
@@ -225,7 +229,12 @@ public class ChargeService {
         if (cost > pre) {
             LOG.warn("Cost exceeded reservation requestId={} reserved={} cost={}", requestId, pre, cost);
         }
+        pendingListener.accept(-1L);
         return true;
+    }
+
+    public void setPendingListener(LongConsumer listener) {
+        this.pendingListener = listener == null ? delta -> {} : listener;
     }
 
     public long fastPathReservations() { return fastPathReservations.get(); }

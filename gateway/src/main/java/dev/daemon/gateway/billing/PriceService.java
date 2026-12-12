@@ -85,6 +85,11 @@ public class PriceService {
         }
     }
 
+    public boolean isKnownModel(String model) {
+        if (model == null || model.isBlank() || model.length() > 64) { return false; }
+        return lookupPrice(model) != null;
+    }
+
     private ModelPrice lookupPrice(String model) {
         long now = time.getAsLong();
         long snapshot = revision.get();

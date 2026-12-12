@@ -22,8 +22,8 @@ end
 if tpmLimit > 0 then
     redis.call('ZREMRANGEBYSCORE', tpmKey, '-inf', cutoff)
     if tokens > tpmLimit then
-        -- No prior request can expire enough to admit this payload.
-        return window
+        -- No prior request can expire enough to admit this payload; negative marks TPM rejection.
+        return -window
     end
     local entries = redis.call('ZRANGE', tpmKey, 0, -1, 'WITHSCORES')
     local excess = tokens - tpmLimit
@@ -44,6 +44,9 @@ end
 
 local wait = math.max(rpmWait, tpmWait)
 if wait > 0 then
+    if tpmWait > rpmWait then
+        return -wait
+    end
     return wait
 end
 

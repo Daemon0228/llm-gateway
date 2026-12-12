@@ -112,16 +112,19 @@ final class UpstreamRelay {
     }
 
     static final class Rejected extends GatewayException {
+        private final int upstreamStatus;
         private final String retryAfter;
         private final boolean retryable;
 
         Rejected(int upstreamStatus, String retryAfter) {
             super(Set.of(400, 401, 403, 429).contains(upstreamStatus) ? upstreamStatus : 502,
                     "upstream_error", "The upstream service rejected or failed the request");
+            this.upstreamStatus = upstreamStatus;
             this.retryAfter = retryAfter;
             retryable = upstreamStatus == 429 || upstreamStatus >= 500 && upstreamStatus < 600;
         }
 
+        int upstreamStatus() { return upstreamStatus; }
         String retryAfter() { return retryAfter; }
         boolean retryable() { return retryable; }
     }

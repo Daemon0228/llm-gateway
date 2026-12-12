@@ -2,6 +2,7 @@ package dev.daemon.gateway.auth;
 
 import dev.daemon.gateway.config.GatewayException;
 import dev.daemon.gateway.config.OpenAiErrors;
+import dev.daemon.gateway.metrics.GatewayMetrics;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -20,10 +21,12 @@ public class SkKeyFilter extends OncePerRequestFilter {
     public static final String STARTED = "gateway.started";
     private final TokenAuthService authentication;
     private final OpenAiErrors errors;
+    private final GatewayMetrics metrics;
 
-    public SkKeyFilter(TokenAuthService authentication, OpenAiErrors errors) {
+    public SkKeyFilter(TokenAuthService authentication, OpenAiErrors errors, GatewayMetrics metrics) {
         this.authentication = authentication;
         this.errors = errors;
+        this.metrics = metrics;
     }
 
     @Override
@@ -35,19 +38,28 @@ public class SkKeyFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
         String requestId = UUID.randomUUID().toString().replace("-", "");
-        request.setAttribute(STARTED, System.nanoTime());
+        long started = System.nanoTime();
+        request.setAttribute(STARTED, started);
         request.setAttribute(REQUEST_ID, requestId);
         response.setHeader("X-Request-Id", requestId);
         try {
             request.setAttribute(PRINCIPAL, authentication.authenticate(request.getHeader("Authorization")));
         } catch (GatewayException error) {
+            recordRejectedCompletion(request, started, error.status());
             errors.write(response, response.getOutputStream(), error);
             return;
         } catch (DataAccessException unavailable) {
+            recordRejectedCompletion(request, started, 503);
             errors.write(response, response.getOutputStream(),
                     new GatewayException(503, "database_unavailable", "Authentication database is unavailable"));
             return;
         }
         chain.doFilter(request, response);
+    }
+
+    private void recordRejectedCompletion(HttpServletRequest request, long started, int status) {
+        if ("/v1/chat/completions".equals(request.getServletPath())) {
+            metrics.recordRequest("unknown", null, status, System.nanoTime() - started, null);
+        }
     }
 }

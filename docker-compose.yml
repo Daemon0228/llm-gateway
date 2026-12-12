@@ -68,12 +68,44 @@ services:
       - "127.0.0.1:${MOCK_PORT:-18081}:8081"
 
   console:
-    profiles: ["console"]
+    profiles: ["console", "full"]
     build: ./web
     ports:
       - "127.0.0.1:${CONSOLE_PORT:-18082}:80"
     depends_on:
       - gateway
+
+  prometheus:
+    profiles: ["observability", "full"]
+    image: prom/prometheus:v2.54.1
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.retention.time=3d"
+    volumes:
+      - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-19090}:9090"
+    depends_on:
+      - gateway
+
+  grafana:
+    profiles: ["observability", "full"]
+    image: grafana/grafana:11.3.0
+    # Compose 会先展开全部 profile，旧 .env 启动核心服务时不应依赖看板密码。
+    entrypoint: ["/bin/sh", "-ec", 'test -n "$$GF_SECURITY_ADMIN_PASSWORD" || { echo "Set GRAFANA_ADMIN_PASSWORD" >&2; exit 1; }; exec /run.sh']
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: "Viewer"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: "/etc/grafana/dashboards/llm-gateway.json"
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-}
+    volumes:
+      - ./deploy/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./deploy/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./deploy/grafana/dashboards:/etc/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-13000}:3000"
+    depends_on:
+      - prometheus
 
 volumes:
   mysql-data:

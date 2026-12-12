@@ -1,7 +1,9 @@
 package dev.daemon.gateway.ratelimit;
 
+import dev.daemon.gateway.metrics.GatewayMetrics;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -18,9 +20,18 @@ public class RateLimiter {
             RedisScript.of(new ClassPathResource("lua/sliding_window.lua"), Long.class);
 
     private final StringRedisTemplate redis;
+    private final GatewayMetrics metrics;
     private final AtomicBoolean degraded = new AtomicBoolean();
 
-    public RateLimiter(StringRedisTemplate redis) { this.redis = redis; }
+    public RateLimiter(StringRedisTemplate redis) {
+        this(redis, GatewayMetrics.noop());
+    }
+
+    @Autowired
+    public RateLimiter(StringRedisTemplate redis, GatewayMetrics metrics) {
+        this.redis = redis;
+        this.metrics = metrics;
+    }
 
     /**
      * Returns zero when admitted, otherwise the seconds to use in Retry-After.
@@ -33,7 +44,9 @@ public class RateLimiter {
                     Integer.toString(rpm), Integer.toString(tpm), Long.toString(estimatedTokens), requestId);
             if (waitMs == null) { return allowDuringFailure(); }
             if (degraded.compareAndSet(true, false)) { LOG.info("Redis rate limiting resumed"); }
-            return Math.ceilDiv(waitMs, 1000);
+            if (waitMs == 0L) { return 0; }
+            metrics.recordRateLimitRejected(waitMs < 0L ? "tpm" : "rpm");
+            return Math.ceilDiv(Math.abs(waitMs), 1000);
         } catch (DataAccessException unavailable) {
             return allowDuringFailure();
         }

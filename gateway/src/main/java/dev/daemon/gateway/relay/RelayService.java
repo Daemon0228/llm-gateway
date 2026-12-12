@@ -8,6 +8,7 @@ import dev.daemon.gateway.config.OpenAiErrors;
 import dev.daemon.gateway.config.UpstreamConfiguration;
 import dev.daemon.gateway.log.RequestLog;
 import dev.daemon.gateway.log.RequestLogWriter;
+import dev.daemon.gateway.metrics.GatewayMetrics;
 import dev.daemon.gateway.ratelimit.RateLimiter;
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
@@ -46,15 +47,18 @@ public class RelayService {
     private final PriceService prices;
     private final ChargeService charges;
     private final RateLimiter limiter;
+    private final GatewayMetrics metrics;
     private final Executor completionExecutor;
 
     public RelayService(ChannelSelector channels, UpstreamRelay upstream, RequestLogWriter logs,
                         OpenAiErrors errors, TokenEstimator estimator, ScheduledExecutorService deadlines,
                         UpstreamConfiguration.Settings settings, Clock clock, PriceService prices, ChargeService charges,
-                        RateLimiter limiter, @Qualifier("applicationTaskExecutor") Executor completionExecutor) {
+                        RateLimiter limiter, GatewayMetrics metrics,
+                        @Qualifier("applicationTaskExecutor") Executor completionExecutor) {
         this.prices = prices;
         this.charges = charges;
         this.limiter = limiter;
+        this.metrics = metrics;
         this.completionExecutor = completionExecutor;
         this.channels = channels;
         this.upstream = upstream;
@@ -145,6 +149,10 @@ public class RelayService {
                 LOG.error("Settlement failed requestId={} cause={}", requestId, failure.getClass().getSimpleName());
             }
         }
+        long durationNanos = System.nanoTime() - started;
+        String safeModel = reservation != null ? request.model()
+                : (prices.isKnownModel(request.model()) ? request.model() : "unknown");
+        metrics.recordRequest(safeModel, progress.channelId, completion.status(), durationNanos, usage.ttft());
         var record = new RequestLog(requestId, principal.userId(), principal.tokenId(), progress.channelId, request.model(),
                 request.stream(), usage.prompt(), usage.completion(), usage.cached(), cost, completion.status(), errorType,
                 Math.max(0, progress.attempts - 1), usage.ttft(), RequestUsage.elapsed(started), createdAt);
@@ -201,6 +209,7 @@ public class RelayService {
             outcome = CircuitBreaker.Outcome.SUCCESS;
             return null;
         } catch (IOException | GatewayException failure) {
+            recordUpstreamFailureMetric(selection.channel().id(), failure, cancellation, attempt);
             var error = failure instanceof GatewayException gateway ? gateway : ioFailure(cancellation, attempt, failure);
             boolean retryable = error instanceof UpstreamRelay.Rejected rejected
                     ? rejected.retryable() : error.status() >= 500;
@@ -217,6 +226,36 @@ public class RelayService {
             if (timeout != null) { timeout.cancel(false); }
             if (attempt != null) { cancellation.endAttempt(attempt); }
             selection.complete(outcome);
+        }
+    }
+
+    private void recordUpstreamFailureMetric(long channelId,
+                                             Exception failure,
+                                             RelayCancellation cancellation,
+                                             RelayCancellation.Attempt attempt) {
+        if ("client_abort".equals(cancellation.reason())) {
+            return;
+        }
+        if (failure instanceof UpstreamRelay.Rejected rejected) {
+            if (rejected.upstreamStatus() == 429) {
+                metrics.recordUpstreamError(channelId, "429");
+            } else if (rejected.upstreamStatus() >= 500) {
+                metrics.recordUpstreamError(channelId, "5xx");
+            }
+            return;
+        }
+        if (failure instanceof HttpTimeoutException
+                || attempt != null && attempt.timedOut()
+                || "upstream_timeout".equals(cancellation.reason())) {
+            metrics.recordUpstreamError(channelId, "timeout");
+            return;
+        }
+        if (failure instanceof GatewayException gw && "upstream_protocol".equals(gw.code())) {
+            metrics.recordUpstreamError(channelId, "5xx");
+            return;
+        }
+        if (failure instanceof IOException) {
+            metrics.recordUpstreamError(channelId, "conn");
         }
     }
 

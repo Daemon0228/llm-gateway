@@ -1,0 +1,217 @@
+{
+  "annotations": { "list": [] },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": { "drawStyle": "line", "fillOpacity": 16, "lineWidth": 2 }
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 0 },
+      "id": 1,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } },
+      "targets": [
+        { "expr": "sum(rate(gateway_requests_total[30s])) or vector(0)", "legendFormat": "总请求速率 (All)", "refId": "A" },
+        { "expr": "sum(rate(gateway_requests_total{status=\"200\"}[30s])) or vector(0)", "legendFormat": "成功 (200)", "refId": "B" },
+        { "expr": "sum(rate(gateway_requests_total{status!=\"200\"}[30s])) or vector(0)", "legendFormat": "非 200 (错误/拒绝)", "refId": "C" }
+      ],
+      "title": "请求吞吐率 (Requests / sec)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "custom": { "drawStyle": "line", "fillOpacity": 18, "lineWidth": 2 }
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 7, "w": 6, "x": 8, "y": 0 },
+      "id": 2,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } },
+      "targets": [
+        {
+          "expr": "100 * ((sum(rate(gateway_requests_total{status=~\"5..\"}[30s])) or vector(0)) / clamp_min(sum(rate(gateway_requests_total[30s])), 0.0001))",
+          "legendFormat": "5xx 错误率 %",
+          "refId": "A"
+        },
+        {
+          "expr": "100 * ((sum(rate(gateway_requests_total{status!=\"200\"}[30s])) or vector(0)) / clamp_min(sum(rate(gateway_requests_total[30s])), 0.0001))",
+          "legendFormat": "非 200 总拒绝/错误率 %",
+          "refId": "B"
+        }
+      ],
+      "title": "错误率与拒绝率 (%)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": { "drawStyle": "line", "fillOpacity": 20, "lineWidth": 2 }
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 7, "w": 5, "x": 14, "y": 0 },
+      "id": 3,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "single" } },
+      "targets": [
+        { "expr": "max(gateway_billing_pending) or vector(0)", "legendFormat": "PENDING 账单数", "refId": "A" }
+      ],
+      "title": "在途 PENDING 账单数",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "options": {
+                "0": { "color": "green", "index": 0, "text": "CLOSED (0)" },
+                "1": { "color": "yellow", "index": 1, "text": "HALF_OPEN (1)" },
+                "2": { "color": "red", "index": 2, "text": "OPEN (2)" }
+              },
+              "type": "value"
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 1 },
+              { "color": "red", "value": 2 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 7, "w": 5, "x": 19, "y": 0 },
+      "id": 4,
+      "options": { "colorMode": "background", "graphMode": "none", "justifyMode": "auto", "orientation": "auto", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "textMode": "value_and_name" },
+      "targets": [
+        { "expr": "gateway_breaker_state", "legendFormat": "渠道 {{channel}}", "refId": "A" }
+      ],
+      "title": "各渠道熔断状态 (0=关 1=半开 2=开)",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": { "drawStyle": "line", "fillOpacity": 12, "lineWidth": 2 }
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 7 },
+      "id": 5,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } },
+      "targets": [
+        { "expr": "histogram_quantile(0.50, sum(rate(gateway_request_duration_seconds_bucket[30s])) by (le))", "legendFormat": "P50", "refId": "A" },
+        { "expr": "histogram_quantile(0.95, sum(rate(gateway_request_duration_seconds_bucket[30s])) by (le))", "legendFormat": "P95", "refId": "B" },
+        { "expr": "histogram_quantile(0.99, sum(rate(gateway_request_duration_seconds_bucket[30s])) by (le))", "legendFormat": "P99", "refId": "C" }
+      ],
+      "title": "请求端到端延迟分位数 (P50 / P95 / P99)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": { "drawStyle": "line", "fillOpacity": 12, "lineWidth": 2 }
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 7 },
+      "id": 6,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } },
+      "targets": [
+        { "expr": "histogram_quantile(0.50, sum(rate(gateway_ttft_seconds_bucket[30s])) by (le))", "legendFormat": "TTFT P50", "refId": "A" },
+        { "expr": "histogram_quantile(0.95, sum(rate(gateway_ttft_seconds_bucket[30s])) by (le))", "legendFormat": "TTFT P95", "refId": "B" },
+        { "expr": "histogram_quantile(0.99, sum(rate(gateway_ttft_seconds_bucket[30s])) by (le))", "legendFormat": "TTFT P99", "refId": "C" }
+      ],
+      "title": "首 Token 延迟分位数 (TTFT P50 / P95 / P99)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": { "drawStyle": "line", "fillOpacity": 15, "lineWidth": 2 }
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 15 },
+      "id": 7,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } },
+      "targets": [
+        { "expr": "sum(gateway_ratelimit_rejected_total) by (kind)", "legendFormat": "累计拒绝 ({{kind}})", "refId": "A" },
+        { "expr": "sum(rate(gateway_ratelimit_rejected_total[30s])) by (kind)", "legendFormat": "拒绝速率 ({{kind}}/s)", "refId": "B" }
+      ],
+      "title": "限流拒绝数 (RPM / TPM)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": { "drawStyle": "line", "fillOpacity": 15, "lineWidth": 2 }
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 15 },
+      "id": 8,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } },
+      "targets": [
+        { "expr": "sum(gateway_upstream_errors_total) by (channel, reason)", "legendFormat": "渠道 {{channel}} · {{reason}}", "refId": "A" }
+      ],
+      "title": "上游渠道异常统计 (timeout / 429 / 5xx / conn)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": { "drawStyle": "line", "fillOpacity": 15, "lineWidth": 2 }
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 15 },
+      "id": 9,
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } },
+      "targets": [
+        { "expr": "sum(rate(gateway_billing_shard_reservations_total[30s])) by (path)", "legendFormat": "分片预扣 {{path}}/s", "refId": "A" },
+        { "expr": "max(gateway_outbox_backlog) or vector(0)", "legendFormat": "Outbox 待发积压", "refId": "B" },
+        { "expr": "max(gateway_dlq_messages) or vector(0)", "legendFormat": "Batch 死信队列消息", "refId": "C" }
+      ],
+      "title": "部门分片快慢路径与 Batch 队列积压",
+      "type": "timeseries"
+    }
+  ],
+  "refresh": "5s",
+  "schemaVersion": 39,
+  "tags": ["llm-gateway"],
+  "templating": { "list": [] },
+  "time": { "from": "now-15m", "to": "now" },
+  "timezone": "browser",
+  "title": "LLM Gateway 实时可观测看板",
+  "uid": "llm-gateway-overview",
+  "version": 1
+}

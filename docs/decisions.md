@@ -220,3 +220,11 @@ ALTER TABLE quota_accounts
    - 在固定场景 **`--departments 1 --users-per-dept 16`（1 个部门、16 名同部门员工各自持 Key）** 下，对比 **`dept-shards = 1`（拆分前）** 与 **`dept-shards = 8`（拆分后）**，作为 `docs/milestones/S3-hot-account.md` 的同场景优化效果数据，并统计慢路径占比；
    - 同时如实记录默认 `--departments 1 --users-per-dept 1`（`dept-shards = 8`）的实测值，作为单员工/单 Key 单行物理上限的说明。
    - 实测结果（`innodb_flush_log_at_trx_commit=1`、`sync_binlog=1`）：在 `1 部门 16 员工` 同场景下，`dept-shards` 从 `1` 改为 `8` 后最高完整通过到达率由 `20` 升至 **`80 请求/秒`**，非流式峰值由 `22.55` 升至 **`89.41 QPS`**，128 VU 流式吞吐由 `24.84` 升至 **`86.33 QPS`**（P50 由 `5,081.0 ms` 降至 **`1,457.1 ms`**），每笔账单平均行锁等待由 `512.1 ms` 降至 **`100.9 ms`**；充足预算阶段慢路径触发率为 `0.00%`，`250` 微元尾段耗尽阶段在剩余总额 $T \le k \cdot \text{pre}$ 后触发慢路径占该阶段 100 笔请求的 `54%`（整轮占比 `0.364%`）。详见 [S3-hot-account.md](milestones/S3-hot-account.md)。
+
+## ADR-22 Micrometer + Prometheus 有限基数指标暴露与链路追踪延后
+
+网关通过 `micrometer-registry-prometheus` 在 `/actuator/prometheus` 暴露设计文档 4.8 节的全部指标（`gateway_requests_total`、`gateway_request_duration_seconds`、`gateway_ttft_seconds`、`gateway_upstream_errors_total`、`gateway_breaker_state`、`gateway_ratelimit_rejected_total`、`gateway_billing_pending`、`gateway_outbox_backlog`、`gateway_dlq_messages`）以及部门子账户预扣快慢路径计数 `gateway_billing_shard_reservations_total`。
+
+为防止高基数标签撑爆 Prometheus 时间序列，指标标签严禁出现 `user_id`、`token_id`、`request_id`；`model` 标签仅对已在 `model_prices` 中注册定价的模型保留原名，任何未定价或非法随机模型名统一折叠为 `"unknown"`。`gateway_billing_pending` 同时结合预扣/结算事务提交后的内存增减回调（捕捉突发流量下的瞬时在途账单峰值）与每 5 秒一次的数据库 `SELECT COUNT(*) FROM billing_records WHERE status = 1` 校准（数据库短暂异常时捕获忽略，不阻塞抓取）。Compose 通过 `observability`（及 `full`）profile 启动 Prometheus 与自动加载 `deploy/grafana/dashboards/llm-gateway.json` 的 Grafana，保持默认核心栈冒烟契约兼容。
+
+第二阶段的分布式链路追踪（OpenTelemetry）本次不做，留到以后演进；当前在线与异步请求追踪依靠网关生成的 32 位 `X-Request-Id` 贯穿调用方、`billing_records`、`quota_ledger` 与 `request_logs`。

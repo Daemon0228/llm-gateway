@@ -32,7 +32,7 @@ public class PrepareEnvironment {
         }
         String content = Files.readString(Path.of(".env.example"), StandardCharsets.UTF_8);
         SecureRandom random = new SecureRandom();
-        for (String key : new String[]{"MYSQL_ROOT_PASSWORD", "DB_PASSWORD", "JWT_SECRET"}) {
+        for (String key : new String[]{"MYSQL_ROOT_PASSWORD", "DB_PASSWORD", "JWT_SECRET", "GRAFANA_ADMIN_PASSWORD"}) {
             byte[] value = new byte[key.equals("JWT_SECRET") ? 32 : 24];
             random.nextBytes(value);
             content = content.replaceAll("(?m)^" + key + "=$", key + "=" + HexFormat.of().formatHex(value));

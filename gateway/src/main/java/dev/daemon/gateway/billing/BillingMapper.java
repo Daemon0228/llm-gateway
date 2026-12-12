@@ -25,6 +25,9 @@ public interface BillingMapper {
     @Select("SELECT pre_charged FROM billing_records WHERE request_id=#{requestId}")
     long preCharged(String requestId);
 
+    @Select("SELECT COUNT(*) FROM billing_records WHERE status=1")
+    long countPending();
+
     @Select("""
             SELECT request_id FROM billing_records
              WHERE status=1 AND created_at < NOW(3) - INTERVAL 10 MINUTE
