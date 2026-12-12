@@ -1,17 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useTask } from './api'
+import { cents, useTask } from './api'
 import { BATCH_POLL_INTERVAL, batchRetryDelay, isTransientBatchStatus } from './batchPolling'
 
-interface Item {
-  requestId: string
-  status: string
-  attempts: number
-  error: string | null
-  result: { choices?: { message?: { content?: string } }[] } | null
-}
-interface Job { id: string; status: string; total: number; succeeded: number; failed: number; items: Item[] }
-interface BatchSummary extends Omit<Job, 'items'> { createdAt: string }
+import { answers, answerText, failedQuestions, mergePolledResults, resultsCsv,
+         type BatchJob as Job, type BatchSummary, type Draft } from './batchResults'
+
 interface HistoryPage { items: BatchSummary[]; nextCursor: string | null }
 
 class BatchRequestError extends Error {
@@ -24,6 +18,15 @@ const { busy, error, notice, run } = useTask()
 const key = ref(props.initialKey), model = ref(''), models = ref<string[]>([]), prompts = ref('')
 const lookup = ref(Boolean(props.lastId && !props.initialKey)), jobId = ref(props.lastId)
 const job = ref<Job | null>(null), confirmCancel = ref(false)
+const draft = ref<Draft | null>(null)
+const filter = ref('all')
+const retryLines = computed(() => job.value ? failedQuestions(job.value, draft.value) : [])
+const rows = computed(() => {
+  if (!job.value) return []
+  return answers(job.value, draft.value).filter(({ item }) =>
+    filter.value === 'all' || filter.value === item.status
+    || (filter.value === 'open' && ['PENDING', 'RUNNING'].includes(item.status)))
+})
 const history = ref<BatchSummary[] | null>(null), nextCursor = ref<string | null>(null)
 const lines = computed(() => prompts.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean))
 const pending = computed(() => job.value?.items.filter(i => i.status === 'PENDING').length ?? 0)
@@ -48,6 +51,7 @@ let pollFailures = 0
 const controller = new AbortController()
 watch([model, prompts], () => { idem = crypto.randomUUID() })
 watch(key, () => {
+  draft.value = null
   models.value = []; model.value = ''; error.value = ''
   history.value = null; nextCursor.value = null
   idem = crypto.randomUUID()
@@ -127,11 +131,7 @@ async function refresh(poll = false) {
   }
   retrying.value = false
   pollFailures = 0
-  if (cached && cached.succeeded === next.succeeded) {
-    const results = new Map(cached.items.map(item => [item.requestId, item.result]))
-    next.items = next.items.map(item => ({ ...item, result: item.result ?? results.get(item.requestId) ?? null }))
-  }
-  job.value = next
+  job.value = mergePolledResults(cached, next)
   if (!pending.value) confirmCancel.value = false
   if (active.value || pending.value) schedulePoll(BATCH_POLL_INTERVAL)
 }
@@ -142,6 +142,8 @@ function submit() {
       const requests = lines.value.map(content => ({ model: model.value, messages: [{ role: 'user', content }] }))
       const result = await request<{ id: string }>('batches', { requests }, idem)
       jobId.value = result.id
+      draft.value = { id: result.id, model: model.value, questions: [...lines.value] }
+      emit('remember', result.id)
       lookup.value = true
       idem = crypto.randomUUID()
     }
@@ -169,6 +171,8 @@ function reset(search: boolean) {
   retrying.value = false
   pollFailures = 0
   job.value = null
+  filter.value = 'all'
+  if (!search) prompts.value = ''
   lookup.value = search
   history.value = null; nextCursor.value = null
   if (search) jobId.value = props.lastId
@@ -176,15 +180,28 @@ function reset(search: boolean) {
   error.value = ''; notice.value = ''
 }
 
+function prepareRetry() {
+  if (!draft.value || !retryLines.value.length) return
+  const questions = retryLines.value.join('\n')
+  reset(false)
+  model.value = draft.value.model
+  prompts.value = questions
+  idem = crypto.randomUUID()
+  notice.value = '已填入未扣款的失败项。请核对内容，提交后会创建新批次并重新计费。'
+}
+
 async function copyId() {
   try { await navigator.clipboard.writeText(jobId.value); notice.value = '已复制批次 ID。' }
   catch { error.value = '请选中批次 ID 手动复制。' }
 }
 
-function download() {
+function download(format: 'json' | 'csv') {
+  if (!job.value) return
+  const content = format === 'csv' ? resultsCsv(job.value) : JSON.stringify(job.value, null, 2)
+  const type = format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json'
   const link = document.createElement('a')
-  link.href = URL.createObjectURL(new Blob([JSON.stringify(job.value, null, 2)], { type: 'application/json' }))
-  link.download = 'batch-' + jobId.value + '.json'
+  link.href = URL.createObjectURL(new Blob([content], { type }))
+  link.download = 'batch-' + jobId.value + '.' + format
   link.click()
   setTimeout(() => URL.revokeObjectURL(link.href), 1000)
 }
@@ -194,7 +211,7 @@ function download() {
   <header class="page-head">
     <div>
       <h1>批量任务</h1>
-      <p>{{ job ? '按提交顺序查看结果。' : '一行一个问题，网关会逐条调用模型并单独计费。' }}</p>
+      <p>{{ job ? '结果按提交顺序排列，导出包含当前批次的全部条目。' : '一行一个问题，网关会逐条调用模型并单独计费。' }}</p>
     </div>
     <div class="form-actions">
       <button v-if="job" class="secondary" :disabled="busy" @click="reset(true)">查询批次</button>
@@ -257,7 +274,8 @@ function download() {
         <div class="form-actions">
           <button v-if="pending && !confirmCancel" class="secondary" :disabled="busy" @click="confirmCancel = true">取消待处理项</button>
           <button class="secondary" :disabled="busy" @click="run(refresh)">刷新</button>
-          <button class="primary" @click="download">导出 JSON</button>
+          <button class="secondary" @click="download('csv')">导出 CSV</button>
+          <button class="primary" @click="download('json')">导出 JSON</button>
         </div>
       </div>
       <progress aria-label="批次进度" :max="job.total" :value="done"></progress>
@@ -271,25 +289,55 @@ function download() {
         <button class="secondary" @click="confirmCancel = false">继续执行</button>
       </div>
     </div>
-    <ol>
-      <li v-for="(item, index) in job.items" :key="item.requestId">
+    <div class="between result-tools">
+      <div class="amounts">
+        <span>累计实扣 <strong>{{ cents(job.costMicro) }}</strong></span>
+        <span>当前冻结 <strong>{{ cents(job.frozenMicro) }}</strong></span>
+      </div>
+      <div class="row-actions">
+        <button v-if="retryLines.length" class="secondary" :disabled="busy" @click="prepareRetry">
+          用 {{ retryLines.length }} 条失败项新建草稿
+        </button>
+        <label class="result-filter">筛选
+          <select v-model="filter" aria-label="按状态筛选">
+            <option value="all">全部（{{ job.total }}）</option>
+            <option value="SUCCEEDED">成功（{{ job.succeeded }}）</option>
+            <option value="FAILED">失败（{{ job.failed }}）</option>
+            <option value="open">处理中（{{ active + pending }}）</option>
+            <option value="CANCELLED">已取消（{{ done - job.succeeded - job.failed }}）</option>
+          </select>
+        </label>
+      </div>
+    </div>
+    <p v-if="!rows.length" class="empty-result muted" role="status">
+      没有符合条件的请求。<button class="text-button" @click="filter = 'all'">显示全部</button>
+    </p>
+    <ol v-else>
+      <li v-for="{ item, sequence, question } in rows" :key="item.requestId">
         <div class="between">
           <div class="row-actions">
-            <strong>第 {{ index + 1 }} 条</strong>
+            <strong>第 {{ sequence }} 条</strong>
             <span class="status-pill" :class="item.status === 'SUCCEEDED' ? 'healthy' : item.status === 'FAILED' ? 'attention' : 'inactive'">{{ states[item.status] }}</span>
             <span class="muted">尝试 {{ item.attempts }} 次</span>
           </div>
-          <button v-if="item.status === 'SUCCEEDED'" class="text-button" @click="emit('openLedger', item.requestId)">查看流水</button>
+          <div class="row-actions item-money">
+            <span v-if="item.billingStatus === 'SETTLED'">实扣 {{ cents(item.costMicro) }}</span>
+            <span v-else-if="item.billingStatus === 'RESERVED'">冻结 {{ cents(item.frozenMicro) }}</span>
+            <span v-else-if="item.billingStatus === 'RELEASED'">已退款</span>
+            <span v-else>尚无账单</span>
+            <button v-if="item.billingStatus !== 'NONE'" class="text-button" @click="emit('openLedger', item.requestId)">查看流水</button>
+          </div>
         </div>
-        <p v-if="item.result">{{ item.result.choices?.[0]?.message?.content ?? JSON.stringify(item.result) }}</p>
+        <p v-if="question" class="question">{{ question }}</p>
+        <p v-if="item.result">{{ answerText(item) }}</p>
         <p v-else-if="item.error && item.status === 'FAILED'" class="over">{{ errors[item.error] ?? item.error }}</p>
       </li>
     </ol>
   </section>
 
-  <section v-if="lookup && !job && history" aria-labelledby="batch-history-title">
-    <h2 id="batch-history-title">批次历史</h2>
-    <p v-if="!history.length" class="muted">当前账号还没有批次。</p>
+  <section v-if="lookup && !job && history" class="panel history" aria-labelledby="batch-history-title">
+    <div class="section-head"><h2 id="batch-history-title">批次历史</h2><span class="muted">按提交时间倒序 · UTC</span></div>
+    <p v-if="!history.length" class="empty-result muted">当前账号还没有批次。</p>
     <ol v-else>
       <li v-for="batch in history" :key="batch.id">
         <div class="between">
@@ -302,12 +350,23 @@ function download() {
         </div>
       </li>
     </ol>
-    <button v-if="nextCursor" type="button" class="secondary" :disabled="busy" @click="loadHistory(nextCursor)">加载更多</button>
+    <button v-if="nextCursor" type="button" class="secondary more-history" :disabled="busy" @click="loadHistory(nextCursor)">加载更多</button>
   </section>
 </template>
 
 <style scoped>
-.batch-form, .batch-result { box-shadow: none; }
+.batch-form, .batch-result, .history { box-shadow: none; }
+.result-tools { border-block-start: 1px solid var(--line); background: #fbfcfe; padding: 12px 22px; }
+.amounts, .result-filter { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.amounts, .item-money { font-size: var(--text-sm); color: var(--muted); font-variant-numeric: tabular-nums; }
+.amounts strong { color: var(--text); font-size: 1rem; margin-left: 4px; }
+.result-filter select { width: auto; font-size: var(--text-sm); }
+.empty-result { padding: 20px 22px; }
+.more-history { margin: 0 22px 20px; }
+.question { font-weight: 620; }
+.history .row-actions { min-width: 0; }
+.history .section-head { flex-wrap: wrap; font-size: var(--text-sm); }
+.batch-result p, textarea, code { overflow-wrap: anywhere; }
 .between, .model-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .model-row select { flex: 1 1 12rem; min-width: 0; }
 .batch-form textarea { line-height: 1.8; font-weight: 400; }
@@ -323,7 +382,7 @@ ol { list-style: none; padding: 0; margin: 0; }
 li { border-top: 1px solid var(--line); padding: 16px 22px; }
 li p { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 8px; line-height: 1.7; }
 @media (max-width: 600px) {
-  .batch-result .editor, .batch-form, li { padding: 16px; }
+  .batch-result .editor, .batch-form, .result-tools, li { padding: 16px; }
   .batch-form .field, .batch-form .fields { min-width: 0; }
 }
 </style>

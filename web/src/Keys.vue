@@ -134,7 +134,7 @@ async function copy() {
   </form>
 
   <section v-if="disable" class="feedback warning form-actions" aria-label="确认禁用 Key">
-    <span>禁用「{{ disable.name }}」后，鉴权缓存会立即清除，后续调用将返回 401。</span>
+    <span>禁用「{{ disable.name }}」后，网关会主动清除鉴权缓存。缓存清除失败时，其他实例可能在 5 秒内仍接受该 Key。</span>
     <button class="danger" :disabled="busy" @click="setStatus(disable, 0)">确认禁用</button>
     <button class="secondary" @click="disable = null">取消</button>
   </section>
