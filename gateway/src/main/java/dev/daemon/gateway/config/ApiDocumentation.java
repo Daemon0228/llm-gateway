@@ -13,6 +13,8 @@ public class ApiDocumentation {
     OpenAPI managementApi() {
         return new OpenAPI().info(new Info().title("LLM Gateway · Management API").version("0.1"))
                 .components(new Components().addSecuritySchemes("managementJwt",
-                        new SecurityScheme().type(SecurityScheme.Type.HTTP).scheme("bearer").bearerFormat("JWT")));
+                        new SecurityScheme().type(SecurityScheme.Type.HTTP).scheme("bearer").bearerFormat("JWT"))
+                        .addSecuritySchemes("gatewayKey", new SecurityScheme().type(SecurityScheme.Type.HTTP)
+                                .scheme("bearer").bearerFormat("sk-...")));
     }
 }

@@ -185,9 +185,16 @@ public class RelayService {
             }
         }
         long durationNanos = System.nanoTime() - started;
-        String safeModel = reservation != null ? request.model()
-                : ("database_unavailable".equals(errorType) ? "unknown"
-                : (prices.isKnownModel(request.model()) ? request.model() : "unknown"));
+        String safeModel = "unknown";
+        if (reservation != null) {
+            safeModel = request.model();
+        } else if (!"database_unavailable".equals(errorType)) {
+            try {
+                if (prices.isKnownModel(request.model())) { safeModel = request.model(); }
+            } catch (DataAccessException unavailable) {
+                // 指标降级不能掩盖原请求的错误。
+            }
+        }
         metrics.recordRequest(safeModel, progress.channelId, completion.status(), durationNanos, usage.ttft());
         var record = new RequestLog(requestId, principal.userId(), principal.tokenId(), progress.channelId, request.model(),
                 request.stream(), usage.prompt(), usage.completion(), usage.cached(), cost, completion.status(), errorType,

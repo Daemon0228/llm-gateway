@@ -79,4 +79,4 @@ management:
     health:
       show-details: never
 springdoc:
-  paths-to-match: /api/**
+  paths-to-match: ["/api/**", "/v1/batches", "/v1/batches/**"]

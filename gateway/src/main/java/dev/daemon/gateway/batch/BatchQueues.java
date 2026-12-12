@@ -42,7 +42,9 @@ public class BatchQueues {
     private final ObjectMapper json;
     private final BatchWorker worker;
 
-    public BatchQueues(ObjectMapper json, BatchWorker worker) {
+    public BatchQueues(ObjectMapper json, BatchWorker worker,
+                       @org.springframework.beans.factory.annotation.Value("${gateway.routing.max-in-flight:128}") int limit) {
+        if (limit < 2) { throw new IllegalArgumentException("Batch requires at least two permits per channel"); }
         this.json = json;
         this.worker = worker;
     }

@@ -18,6 +18,7 @@ import java.util.UUID;
 
 @RestController
 @RequestMapping("/v1/batches")
+@io.swagger.v3.oas.annotations.security.SecurityRequirement(name = "gatewayKey")
 @ConditionalOnProperty(name = "gateway.batch.enabled", havingValue = "true")
 public class BatchController {
     private final BatchMapper batches;
@@ -33,9 +34,11 @@ public class BatchController {
     public record ItemView(String requestId, String status, int attempts, JsonNode result, String error) {}
     public record Progress(String id, String status, int total, int succeeded, int failed, List<ItemView> items) {}
 
+    @io.swagger.v3.oas.annotations.Operation(summary = "提交 1 到 100 条非流式请求，同一用户的幂等键复用原作业")
     @PostMapping
     @Transactional
     public Map<String, String> submit(@RequestAttribute(SkKeyFilter.PRINCIPAL) TokenPrincipal principal,
+             @io.swagger.v3.oas.annotations.Parameter(required = true)
              @RequestHeader(value = "Idempotency-Key", required = false) String key, @RequestBody JsonNode input) {
         JsonNode requests = input.path("requests");
         if (key == null || !key.matches("[!-~]{1,64}") || !requests.isArray() || requests.isEmpty()
@@ -61,6 +64,7 @@ public class BatchController {
         return Map.of("id", existing);
     }
 
+    @io.swagger.v3.oas.annotations.Operation(summary = "获取本人批次进度与结果")
     @GetMapping("/{id}")
     @Transactional(readOnly = true)
     public Progress progress(@RequestAttribute(SkKeyFilter.PRINCIPAL) TokenPrincipal principal,
@@ -79,6 +83,7 @@ public class BatchController {
         return new Progress(job.id(), job.status(), job.total(), job.succeeded(), job.failed(), views);
     }
 
+    @io.swagger.v3.oas.annotations.Operation(summary = "取消未开始的请求，运行中的请求仍会结算")
     @PostMapping("/{id}/cancel")
     @Transactional
     public Map<String, String> cancel(@RequestAttribute(SkKeyFilter.PRINCIPAL) TokenPrincipal principal,
