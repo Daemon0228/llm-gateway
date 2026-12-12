@@ -228,3 +228,71 @@ ALTER TABLE quota_accounts
 为防止高基数标签撑爆 Prometheus 时间序列，指标标签严禁出现 `user_id`、`token_id`、`request_id`；`model` 标签仅对已在 `model_prices` 中注册定价的模型保留原名，任何未定价或非法随机模型名统一折叠为 `"unknown"`。`gateway_billing_pending` 同时结合预扣/结算事务提交后的内存增减回调（捕捉突发流量下的瞬时在途账单峰值）与每 5 秒一次的数据库 `SELECT COUNT(*) FROM billing_records WHERE status = 1` 校准（数据库短暂异常时捕获忽略，不阻塞抓取）。Compose 通过 `observability`（及 `full`）profile 启动 Prometheus 与自动加载 `deploy/grafana/dashboards/llm-gateway.json` 的 Grafana，保持默认核心栈冒烟契约兼容。
 
 第二阶段的分布式链路追踪（OpenTelemetry）本次不做，留到以后演进；当前在线与异步请求追踪依靠网关生成的 32 位 `X-Request-Id` 贯穿调用方、`billing_records`、`quota_ledger` 与 `request_logs`。
+
+## ADR-23 批量请求的事务、租约和重试边界
+
+Flyway V3 沿用设计文档第 3 节。作业归属按用户校验，用户与幂等键唯一。每项请求有独立 request_id。请求体和结果只存库，队列仅传 item ID 和预期尝试次数。批次限制 1 到 100 项，只支持普通 JSON 对话。
+
+```sql
+CREATE TABLE batch_jobs (
+  id              CHAR(32) PRIMARY KEY,
+  user_id         BIGINT NOT NULL,
+  token_id        BIGINT NOT NULL,
+  idempotency_key VARCHAR(64) NOT NULL,
+  status          VARCHAR(16) NOT NULL,          -- RUNNING / COMPLETED / PARTIAL / CANCELLED
+  total           INT NOT NULL,
+  succeeded       INT NOT NULL DEFAULT 0,
+  failed          INT NOT NULL DEFAULT 0,
+  created_at      DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  finished_at     DATETIME(3) NULL,
+  UNIQUE KEY uk_user_idem (user_id, idempotency_key)
+);
+
+CREATE TABLE batch_items (
+  id          BIGINT PRIMARY KEY AUTO_INCREMENT,
+  job_id      CHAR(32) NOT NULL,
+  request_id  CHAR(32) NOT NULL,                 -- 计费用，重投时不变
+  body        JSON NOT NULL,
+  status      VARCHAR(16) NOT NULL,              -- PENDING / RUNNING / SUCCEEDED / FAILED / CANCELLED
+  attempts    INT NOT NULL DEFAULT 0,
+  lease_owner VARCHAR(64) NULL,
+  lease_until DATETIME(3) NULL,
+  result      JSON NULL,
+  error       VARCHAR(512) NULL,
+  UNIQUE KEY uk_request (request_id),
+  KEY idx_job_status (job_id, status)
+);
+
+CREATE TABLE outbox_events (
+  id              BIGINT PRIMARY KEY AUTO_INCREMENT,
+  aggregate_id    VARCHAR(64) NOT NULL,          -- batch_items.id
+  event_type      VARCHAR(32) NOT NULL,
+  payload         JSON NOT NULL,
+  status          TINYINT NOT NULL DEFAULT 0,    -- 0 待发, 1 已发
+  attempts        INT NOT NULL DEFAULT 0,
+  next_attempt_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  created_at      DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  KEY idx_status_next (status, next_attempt_at)
+);
+```
+
+提交在一个事务内生成作业、子项和发件箱事件。发布器每 200 ms 以短事务领取，提交前将 next_attempt_at 推迟并递增 attempts 作为发送代次。发布在锁外进行，只有收到 confirm 且无退回才按代次标记已发。未确认或进程退出，事件到期可重发。已发事件七天后清理。
+
+```sql
+SELECT id, aggregate_id, event_type, payload, attempts FROM outbox_events
+WHERE status=0 AND next_attempt_at<=NOW(3) ORDER BY id LIMIT 100 FOR UPDATE SKIP LOCKED;
+
+UPDATE batch_items SET status='RUNNING', lease_owner=:me,
+ lease_until=NOW(3)+INTERVAL 2 MINUTE, attempts=attempts+1
+WHERE id=:id AND status='PENDING' AND attempts=:generation;
+
+UPDATE batch_items SET lease_owner=:me, lease_until=NOW(3)+INTERVAL 2 MINUTE, attempts=attempts+1
+WHERE id=:id AND status='RUNNING' AND lease_until<NOW(3) AND attempts=:generation;
+
+UPDATE batch_items SET status=:status, result=:result, error=:error, lease_owner=NULL, lease_until=NULL
+WHERE id=:id AND status='RUNNING' AND lease_owner=:me AND lease_until>=NOW(3);
+```
+
+领取、取消和写回先锁 job，再按 item 主键操作。每次领取生成独立 owner，过期结果不能写入也不能扣款。数据库扫描过期项补发，覆盖崩溃后消息立即重投但租约尚未过期的窗口。预扣沿用 ChargeService 的条件扣减、升序锁与短事务。请求在事务外转发。对同一 request_id 重试复用未决账单，终态账单禁止重放。成功写回和结算同一事务，失败或取消待重试项释放冻结。进度计数只在终态变更成功后由持有 job 锁的一方递增，成功数和失败数之和达到总数后封账。取消只处理待领取项，运行中的项允许正常结算，已取消的作业不回到完成态。四项对账沿用原 SQL。
+
+直连交换机 gateway.batch 的 run 路由到主队列。retry.1、retry.10、retry.60 绑定各自的 TTL 队列，到期经死信交换机路由回 run。超时、429、5xx 最多再试三次，耗尽写入 dead，其他错误直接失败。每个消费者 prefetch=1，手动 ack 在事务提交之后。批量并发独立受限，每渠道给实时调用保留容量。外部模型可能被多次调用，只保证网关账单至多结算一次。
