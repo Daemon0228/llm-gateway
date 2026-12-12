@@ -28,7 +28,7 @@ final class UpstreamRelay {
 
     void exchange(Channel channel, ChatRequest request, String requestId, Duration timeout,
                   RelayCancellation cancellation, RelayCancellation.Attempt attempt,
-                  HttpServletResponse response, OutputStream output, RequestUsage usage)
+                  RelayTarget target, RequestUsage usage)
             throws IOException, InterruptedException {
         var result = upstream.open(channel, request, requestId, timeout);
         attempt.attach(result.body());
@@ -43,9 +43,12 @@ final class UpstreamRelay {
             if (!type.equalsIgnoreCase("text/event-stream")) {
                 throw protocol("The upstream service did not return an SSE stream");
             }
-            stream(result.body(), usage, output, cancellation, attempt, response);
+            stream(result.body(), usage, target.output(), cancellation, attempt, target.response());
         } else {
-            byte[] body = result.body().readAllBytes();
+            byte[] body = target.batch() ? result.body().readNBytes(1048577) : result.body().readAllBytes();
+            if (target.batch() && body.length > 1048576) {
+                throw new GatewayException(413, "batch_result_too_large", "Batch result exceeds 1 MiB");
+            }
             JsonNode envelope;
             try {
                 envelope = json.readTree(body);
@@ -58,9 +61,8 @@ final class UpstreamRelay {
             // 只有取得下游写入资格的响应才能进入账单用量。
             attempt.beginWriting();
             usage.accept(envelope, false);
-            response.setCharacterEncoding(StandardCharsets.UTF_8.name());
-            response.setContentType("application/json");
-            write(output, body, cancellation);
+            target.json();
+            write(target.output(), body, cancellation);
         }
     }
 

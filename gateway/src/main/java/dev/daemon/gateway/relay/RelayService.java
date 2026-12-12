@@ -92,7 +92,7 @@ public class RelayService {
             }
             charges.reserve(requestId, principal, request.model(), quote.pre());
             reservation = quote;
-            relay(principal, request, requestId, cancellation, response, output, usage, progress);
+            relay(principal, request, requestId, cancellation, new RelayTarget(response, output), usage, progress);
         } catch (GatewayException failure) {
             status = failure.status();
             errorType = failure.code().equals("channel_key_unavailable") ? "channel_key_error" : failure.code();
@@ -125,6 +125,41 @@ public class RelayService {
         }
     }
 
+    public record BatchResult(String body, RequestLog log) {}
+
+    public BatchResult forwardBatch(TokenPrincipal principal, ChatRequest request, String requestId,
+                                    PriceService.Quote quote) {
+        if (request.stream()) { throw new IllegalArgumentException("Batch stream not supported"); }
+        var started = System.nanoTime();
+        var created = LocalDateTime.now(clock);
+        var usage = new RequestUsage(started);
+        var progress = new Progress();
+        var buffer = new java.io.ByteArrayOutputStream();
+        int status = 200;
+        try (var cancellation = new RelayCancellation()) {
+            relay(principal, request, requestId, cancellation, new RelayTarget(null, buffer), usage, progress);
+            boolean estimated = usage.estimateIfMissing(request.model(), quote.estimatedPrompt(), estimator);
+            long cost = quote.price().cost(usage.prompt(), usage.completion(), usage.cached());
+            var record = new RequestLog(requestId, principal.userId(), principal.tokenId(), progress.channelId,
+                    request.model(), false, usage.prompt(), usage.completion(), usage.cached(), cost, status,
+                    estimated ? "usage_estimated" : null, progress.attempts - 1, usage.ttft(),
+                    RequestUsage.elapsed(started), created);
+            return new BatchResult(buffer.toString(java.nio.charset.StandardCharsets.UTF_8), record);
+        } catch (GatewayException error) {
+            status = error.status();
+            throw error;
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            status = 503;
+            throw new GatewayException(status, "interrupted", "Batch worker interrupted");
+        } catch (ArithmeticException error) {
+            status = 502;
+            throw new GatewayException(status, "invalid_usage", "Invalid usage");
+        } finally {
+            metrics.recordRequest(request.model(), progress.channelId, status, System.nanoTime() - started, usage.ttft());
+        }
+    }
+
     private record Completion(int status, String errorType, PriceService.Quote reservation) { }
 
     private void finish(TokenPrincipal principal, ChatRequest request, String requestId, long started,
@@ -151,7 +186,8 @@ public class RelayService {
         }
         long durationNanos = System.nanoTime() - started;
         String safeModel = reservation != null ? request.model()
-                : (prices.isKnownModel(request.model()) ? request.model() : "unknown");
+                : ("database_unavailable".equals(errorType) ? "unknown"
+                : (prices.isKnownModel(request.model()) ? request.model() : "unknown"));
         metrics.recordRequest(safeModel, progress.channelId, completion.status(), durationNanos, usage.ttft());
         var record = new RequestLog(requestId, principal.userId(), principal.tokenId(), progress.channelId, request.model(),
                 request.stream(), usage.prompt(), usage.completion(), usage.cached(), cost, completion.status(), errorType,
@@ -160,7 +196,7 @@ public class RelayService {
     }
 
     private void relay(TokenPrincipal principal, ChatRequest request, String requestId, RelayCancellation cancellation,
-                       HttpServletResponse response, OutputStream output, RequestUsage usage, Progress progress)
+                       RelayTarget target, RequestUsage usage, Progress progress)
             throws InterruptedException {
         long budget = settings.requestTimeout().toNanos();
         long began = System.nanoTime();
@@ -169,10 +205,11 @@ public class RelayService {
         GatewayException lastFailure = null;
         try {
             for (int index = 0; index < MAX_ATTEMPTS && cancellation.reason() == null; index++) {
-                var selection = channels.select(principal.groupName(), request.model(), tried);
+                var selection = channels.select(principal.groupName(), request.model(), tried,
+                        java.util.concurrent.ThreadLocalRandom.current(), target.batch());
                 if (selection == null) { break; }
                 tried.add(selection.channel().id());
-                lastFailure = exchange(selection, request, requestId, cancellation, response, output, usage,
+                lastFailure = exchange(selection, request, requestId, cancellation, target, usage,
                         progress, began + budget);
                 if (lastFailure == null) { return; }
             }
@@ -185,8 +222,7 @@ public class RelayService {
     }
 
     private GatewayException exchange(ChannelSelector.Selection selection, ChatRequest request, String requestId,
-                                      RelayCancellation cancellation, HttpServletResponse response, OutputStream output,
-                                      RequestUsage usage, Progress progress, long endsAt)
+                                      RelayCancellation cancellation, RelayTarget target, RequestUsage usage, Progress progress, long endsAt)
             throws InterruptedException {
         var outcome = CircuitBreaker.Outcome.NEUTRAL;
         RelayCancellation.Attempt attempt = null;
@@ -205,7 +241,7 @@ public class RelayService {
             progress.channelId = channel.id();
             progress.attempts++;
             upstream.exchange(channel, request, requestId, Duration.ofNanos(allowance), cancellation,
-                    active, response, output, usage);
+                    active, target, usage);
             outcome = CircuitBreaker.Outcome.SUCCESS;
             return null;
         } catch (IOException | GatewayException failure) {
@@ -217,7 +253,7 @@ public class RelayService {
                 outcome = CircuitBreaker.Outcome.FAILURE;
             }
             // 一旦尝试写下游，响应可能已有部分字节送出，即使 Servlet 尚未报告提交。
-            if (!retryable || cancellation.reason() != null || response.isCommitted()
+            if (!retryable || cancellation.reason() != null || target.committed()
                     || attempt != null && attempt.startedWriting()) {
                 throw error;
             }
