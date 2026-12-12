@@ -1,0 +1,65 @@
+x-node-environment: &node-env
+  DB_URL: jdbc:mysql://mysql:3306/llm_gateway?serverTimezone=UTC&allowPublicKeyRetrieval=true&useSSL=false&cachePrepStmts=true&prepStmtCacheSize=250&prepStmtCacheSqlLimit=2048
+  DB_USERNAME: gateway
+  DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  ENCRYPTION_KEY: ${ENCRYPTION_KEY:?Set ENCRYPTION_KEY}
+  JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET}
+  DEPT_SHARDS: ${DEPT_SHARDS:-8}
+  GATEWAY_BATCH_ENABLED: "true"
+  GATEWAY_BATCH_WORKERS: ${BATCH_WORKERS:-2}
+  GATEWAY_ROUTING_MAX_IN_FLIGHT: ${CHANNEL_MAX_IN_FLIGHT:-128}
+  SPRING_RABBITMQ_HOST: rabbitmq
+  SPRING_RABBITMQ_USERNAME: gateway
+  SPRING_RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD}
+
+services:
+  rabbitmq:
+    image: rabbitmq:3.13-alpine
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: gateway
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD}
+    volumes:
+      - rabbit-data:/var/lib/rabbitmq
+
+  gateway:
+    image: ${CLUSTER_GATEWAY_IMAGE:-llm-gateway:cluster}
+    environment: *node-env
+    depends_on:
+      rabbitmq:
+        condition: service_started
+
+  gateway-peer:
+    image: ${CLUSTER_GATEWAY_IMAGE:-llm-gateway:cluster}
+    pull_policy: never
+    stop_grace_period: 70s
+    environment: *node-env
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_started
+
+  edge:
+    build:
+      context: ./web
+      args:
+        VITE_BATCH_ENABLED: "true"
+    volumes:
+      - ./deploy/cluster.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      - "127.0.0.1:${EDGE_PORT:-18084}:80"
+    depends_on:
+      - gateway
+      - gateway-peer
+
+  prometheus:
+    volumes:
+      - ./deploy/prometheus-cluster.yml:/etc/prometheus/prometheus.yml:ro
+
+volumes:
+  rabbit-data:

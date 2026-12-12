@@ -102,7 +102,7 @@
       "id": 4,
       "options": { "colorMode": "background", "graphMode": "none", "justifyMode": "auto", "orientation": "auto", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "textMode": "value_and_name" },
       "targets": [
-        { "expr": "gateway_breaker_state", "legendFormat": "渠道 {{channel}}", "refId": "A" }
+        { "expr": "gateway_breaker_state", "legendFormat": "{{instance}} · 渠道 {{channel}}", "refId": "A" }
       ],
       "title": "各渠道熔断状态 (0=关 1=半开 2=开)",
       "type": "stat"
