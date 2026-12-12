@@ -182,7 +182,7 @@ class BatchAndFaultIT extends GatewayFixtures {
         assertEquals(0, count("SELECT COUNT(*) FROM batch_jobs WHERE user_id=?", user.user()));
         var id = submit(chat, chat);
         assertEquals(id, submit(chat, chat));
-        assertEquals(2, batches.items(id).size());
+        assertEquals(2, batches.itemProgress(id, false).size());
         assertEquals(2, events.pending());
         var other = identity(null);
         assertEquals(404, call("batches/" + id, null, other.key(), null).statusCode());
@@ -196,8 +196,53 @@ class BatchAndFaultIT extends GatewayFixtures {
         var result = progress(id);
         assertEquals(2, result.path("succeeded").asInt());
         assertTrue(result.at("/items/0/result/choices").isArray());
+        var unchanged = call("batches/" + id + "?knownSucceeded=2", null, user.key(), null);
+        assertEquals(200, unchanged.statusCode(), unchanged.body());
+        var compact = json.readTree(unchanged.body());
+        assertEquals("SUCCEEDED", compact.at("/items/0/status").asText());
+        assertTrue(compact.at("/items/0/result").isNull());
+        var changed = call("batches/" + id + "?knownSucceeded=1", null, user.key(), null);
+        assertEquals(200, changed.statusCode(), changed.body());
+        assertEquals(result, json.readTree(changed.body()));
         assertEquals(2, count("SELECT COUNT(*) FROM billing_records WHERE user_id=? AND status=2 AND actual_cost=28", user.user()));
         assertEquals(0, reconcile.reconcile(java.time.LocalDate.now(java.time.ZoneOffset.UTC)));
+    }
+
+    @Test
+    void historyIsPaginatedAndScopedToUser() throws Exception {
+        var first = submit(chat);
+        var second = submitAs(user, name + "-second");
+        jdbc.update("UPDATE batch_jobs SET created_at='2026-01-01 12:00:00.123' WHERE user_id=?", user.user());
+        var expected = java.util.stream.Stream.of(first, second).sorted(java.util.Comparator.reverseOrder()).toList();
+        var otherId = submitAs(identity(null), name);
+
+        var page = call("batches?limit=1", null, user.key(), null);
+        assertEquals(200, page.statusCode(), page.body());
+        var body = json.readTree(page.body());
+        assertEquals(1, body.required("items").size());
+        assertEquals(expected.get(0), body.at("/items/0/id").asText());
+        assertEquals("RUNNING", body.at("/items/0/status").asText());
+        assertEquals(1, body.at("/items/0/total").asInt());
+        assertEquals("2026-01-01T12:00:00.123", body.at("/items/0/createdAt").asText());
+        assertTrue(body.at("/items/0/items").isMissingNode());
+        assertEquals(expected.get(0), body.required("nextCursor").asText());
+
+        var next = call("batches?limit=1&before=" + expected.get(0), null, user.key(), null);
+        assertEquals(200, next.statusCode(), next.body());
+        var nextBody = json.readTree(next.body());
+        assertEquals(1, nextBody.required("items").size());
+        assertEquals(expected.get(1), nextBody.at("/items/0/id").asText());
+        assertTrue(nextBody.required("nextCursor").isNull());
+        assertEquals(404, call("batches?before=" + otherId, null, user.key(), null).statusCode());
+        assertEquals(400, call("batches?limit=101", null, user.key(), null).statusCode());
+        assertEquals(400, call("batches?before=bad", null, user.key(), null).statusCode());
+        assertEquals(401, call("batches", null, "invalid", null).statusCode());
+    }
+
+    private String submitAs(Identity identity, String idem) throws Exception {
+        var response = call("batches", "{\"requests\":[" + chat + "]}", identity.key(), idem);
+        assertEquals(200, response.statusCode(), response.body());
+        return json.readTree(response.body()).required("id").asText();
     }
 
     @Test
@@ -241,7 +286,7 @@ class BatchAndFaultIT extends GatewayFixtures {
         assertEquals(1, progress(id).path("succeeded").asInt());
         assertEquals(1, count("SELECT COUNT(*) FROM billing_records WHERE user_id=? AND status=2", user.user()));
         assertEquals(2, count("SELECT COUNT(*) FROM quota_ledger WHERE request_id=? AND type='SETTLE'",
-                batches.items(id).getFirst().requestId()));
+                batches.itemProgress(id, false).getFirst().requestId()));
     }
 
     @Test
@@ -261,15 +306,21 @@ class BatchAndFaultIT extends GatewayFixtures {
     }
 
     @Test
-    void cancellationDuringInFlightCallLeavesOneBilledResult() throws Exception {
-        var id = submit(chat, chat);
+    void cancellationRefundsOnlyPendingRetryWhileInFlightCallSettles() throws Exception {
+        var id = submit(chat, chat, chat);
         publisher.publish();
-        var first = take();
+        var retryDelay = model.toxics().latency("cancel-pending-retry", ToxicDirection.DOWNSTREAM, 10000);
+        try { worker.process(take()); }
+        finally { retryDelay.remove(); }
+        var retryIds = batches.pendingReservations(id);
+        assertEquals(1, retryIds.size());
+        var inFlight = take();
         var delay = model.toxics().latency("cancel", ToxicDirection.DOWNSTREAM, 600);
         try (var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
-            var running = pool.submit(() -> worker.process(first));
+            var running = pool.submit(() -> worker.process(inFlight));
             await().pollInterval(Duration.ofMillis(15)).atMost(Duration.ofSeconds(5))
-                    .until(() -> count("SELECT COUNT(*) FROM billing_records WHERE user_id=? AND status=1", user.user()) == 1);
+                    .until(() -> count("SELECT COUNT(*) FROM billing_records WHERE user_id=? AND status=1", user.user()) == 2);
+            assertEquals(200, call("batches/" + id + "/cancel", "{}", user.key(), null).statusCode());
             assertEquals(200, call("batches/" + id + "/cancel", "{}", user.key(), null).statusCode());
             running.get(6, TimeUnit.SECONDS);
         } finally { delay.remove(); }
@@ -277,6 +328,10 @@ class BatchAndFaultIT extends GatewayFixtures {
         assertEquals("CANCELLED", progress(id).path("status").asText());
         assertEquals(1, progress(id).path("succeeded").asInt());
         assertEquals(1, count("SELECT COUNT(*) FROM billing_records WHERE user_id=? AND status=2", user.user()));
+        assertEquals(1, count("SELECT COUNT(*) FROM billing_records WHERE request_id=? AND status=3", retryIds.getFirst()));
+        assertEquals(2, count("SELECT COUNT(*) FROM billing_records WHERE user_id=?", user.user()));
+        assertEquals(2, count("SELECT COUNT(*) FROM quota_ledger WHERE request_id=? AND type='RELEASE'", retryIds.getFirst()));
+        assertEquals(0, reconcile.reconcile(java.time.LocalDate.now(java.time.ZoneOffset.UTC)));
     }
 
     @Test
@@ -371,7 +426,8 @@ class BatchAndFaultIT extends GatewayFixtures {
         int childPort;
         try (var portProbe = new ServerSocket(0)) { childPort = portProbe.getLocalPort(); }
         String javaBinary = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-        var process = new ProcessBuilder(javaBinary, "-Xmx256m", "-jar", "target/gateway-0.1.0-SNAPSHOT.jar",
+        var process = new ProcessBuilder(javaBinary, "-Xms48m", "-Xmx192m", "-XX:+UseSerialGC",
+                "-jar", "target/gateway-0.1.0-SNAPSHOT.jar",
                 "--server.address=127.0.0.1", "--server.port=" + childPort, "--gateway.billing.sweep-cron=-",
                 "--gateway.billing.reconcile-cron=-", "--gateway.batch.enabled=false");
         process.environment().put("DB_URL", url);
@@ -379,12 +435,14 @@ class BatchAndFaultIT extends GatewayFixtures {
         process.environment().put("DB_PASSWORD", MYSQL.getPassword());
         process.environment().put("REDIS_HOST", TOXI.getHost());
         process.environment().put("REDIS_PORT", String.valueOf(cache.getProxyPort()));
-        var child = process.redirectErrorStream(true).redirectOutput(Path.of("target", "fault-process.log").toFile()).start();
+        var childLog = Path.of("target", "fault-process.log");
+        var child = process.redirectErrorStream(true).redirectOutput(childLog.toFile()).start();
         var delay = model.toxics().latency("hold", ToxicDirection.DOWNSTREAM, 10000);
         try {
             String base = "http://127.0.0.1:" + childPort;
             var health = HttpRequest.newBuilder(URI.create(base + "/actuator/health")).timeout(Duration.ofSeconds(3)).build();
-            await().ignoreExceptions().atMost(Duration.ofSeconds(65)).until(() ->
+            await().failFast("Gateway child exited before health check; see " + childLog.toAbsolutePath(),
+                    () -> !child.isAlive()).ignoreExceptions().atMost(Duration.ofSeconds(65)).until(() ->
                     http.send(health, HttpResponse.BodyHandlers.discarding()).statusCode() == 200);
             var chatCall = HttpRequest.newBuilder(URI.create(base + "/v1/chat/completions"))
                     .header("Authorization", "Bearer " + user.key()).header("Content-Type", "application/json")
@@ -428,15 +486,23 @@ class BatchAndFaultIT extends GatewayFixtures {
 
     @Test
     void cancellationReleasesPendingRetryReservation() throws Exception {
-        String job = submit(chat);
+        String job = submit(chat, chat);
         publisher.publish();
         var delay = model.toxics().latency("cancel-retry", ToxicDirection.DOWNSTREAM, 10000);
         try {
             worker.process(take());
         } finally { delay.remove(); }
-        assertEquals("PENDING", progress(job).at("/items/0/status").asText());
+        var items = batches.itemProgress(job, false);
+        assertTrue(items.stream().allMatch(item -> "PENDING".equals(item.status())));
+        var retryId = items.stream().filter(item -> item.attempts() == 1).findFirst().orElseThrow().requestId();
+        assertEquals(java.util.List.of(retryId), batches.pendingReservations(job));
         assertEquals(200, call("batches/" + job + "/cancel", "{}", user.key(), null).statusCode());
+        assertEquals(200, call("batches/" + job + "/cancel", "{}", user.key(), null).statusCode());
+        assertTrue(batches.itemProgress(job, false).stream().allMatch(item -> "CANCELLED".equals(item.status())));
+        assertTrue(batches.pendingReservations(job).isEmpty());
+        assertEquals(1, count("SELECT COUNT(*) FROM billing_records WHERE user_id=?", user.user()));
         assertEquals(1, count("SELECT COUNT(*) FROM billing_records WHERE user_id=? AND status=3", user.user()));
+        assertEquals(2, count("SELECT COUNT(*) FROM quota_ledger WHERE request_id=? AND type='RELEASE'", retryId));
         assertEquals(0, reconcile.reconcile(java.time.LocalDate.now(java.time.ZoneOffset.UTC)));
     }
 
@@ -457,7 +523,7 @@ class BatchAndFaultIT extends GatewayFixtures {
         assertEquals("COMPLETED", progress(id).path("status").asText());
         assertEquals(1, count("SELECT COUNT(*) FROM billing_records WHERE user_id=? AND status=2 AND actual_cost=28", user.user()));
         assertEquals(2, count("SELECT COUNT(*) FROM quota_ledger WHERE request_id=? AND type='RESERVE'",
-                batches.items(id).getFirst().requestId()));
+                batches.itemProgress(id, false).getFirst().requestId()));
     }
 
 }

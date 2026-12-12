@@ -8,6 +8,7 @@ import dev.daemon.gateway.billing.ChargeService;
 import dev.daemon.gateway.config.GatewayException;
 import dev.daemon.gateway.relay.ChatRequest;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
@@ -33,6 +34,24 @@ public class BatchController {
 
     public record ItemView(String requestId, String status, int attempts, JsonNode result, String error) {}
     public record Progress(String id, String status, int total, int succeeded, int failed, List<ItemView> items) {}
+    public record History(List<BatchMapper.Summary> items, String nextCursor) {}
+
+    @io.swagger.v3.oas.annotations.Operation(summary = "List the current user's batches, newest first")
+    @GetMapping
+    @Transactional(readOnly = true)
+    public History history(@RequestAttribute(SkKeyFilter.PRINCIPAL) TokenPrincipal principal,
+                           @RequestParam(defaultValue = "20") int limit,
+                           @RequestParam(required = false) String before) {
+        if (limit < 1 || limit > 100 || (before != null && !before.matches("[a-f0-9]{32}"))) {
+            throw new GatewayException(400, "invalid_batch_history", "Use a limit of 1 to 100 and a valid cursor");
+        }
+        long user = principal.userId();
+        var beforeTime = before == null ? null : batches.cursorTime(user, before);
+        if (before != null && beforeTime == null) { throw missing(); }
+        var rows = batches.history(user, beforeTime, before, limit + 1);
+        if (rows.size() <= limit) { return new History(rows, null); }
+        return new History(rows.subList(0, limit), rows.get(limit - 1).id());
+    }
 
     @io.swagger.v3.oas.annotations.Operation(summary = "提交 1 到 100 条非流式请求，同一用户的幂等键复用原作业")
     @PostMapping
@@ -66,13 +85,20 @@ public class BatchController {
 
     @io.swagger.v3.oas.annotations.Operation(summary = "获取本人批次进度与结果")
     @GetMapping("/{id}")
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Progress progress(@RequestAttribute(SkKeyFilter.PRINCIPAL) TokenPrincipal principal,
-                             @PathVariable String id) {
+                             @PathVariable String id,
+                             @io.swagger.v3.oas.annotations.Parameter(description =
+                                     "When equal to the current succeeded count, item result fields are null")
+                             @RequestParam(required = false) Integer knownSucceeded) {
+        if (knownSucceeded != null && (knownSucceeded < 0 || knownSucceeded > 100)) {
+            throw new GatewayException(400, "invalid_batch_progress", "Use a knownSucceeded count of 0 to 100");
+        }
         var job = batches.owned(id, principal.userId());
         if (job == null) { throw missing(); }
         var views = new ArrayList<ItemView>();
-        for (var item : batches.items(id)) {
+        boolean includeResults = knownSucceeded == null || knownSucceeded != job.succeeded();
+        for (var item : batches.itemProgress(id, includeResults)) {
             try {
                 views.add(new ItemView(item.requestId(), item.status(), item.attempts(),
                         item.result() == null ? null : json.readTree(item.result()), item.error()));
@@ -92,8 +118,8 @@ public class BatchController {
         if (job == null || job.userId() != principal.userId()) { throw missing(); }
         if (batches.cancel(id) == 0) { return Map.of("id", job.id(), "status", job.status()); }
         // 已进入重试队列的子项还可能持有冻结额度。
-        for (var item : batches.items(id)) {
-            if ("PENDING".equals(item.status()) && item.attempts() > 0) { charges.release(item.requestId()); }
+        for (var requestId : batches.pendingReservations(id)) {
+            charges.release(requestId);
         }
         batches.cancelPending(id);
         return Map.of("id", job.id(), "status", "CANCELLED");

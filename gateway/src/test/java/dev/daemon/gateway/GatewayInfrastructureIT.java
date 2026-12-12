@@ -34,8 +34,12 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.sql.DriverManager;
+import java.sql.SQLException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
@@ -48,6 +52,7 @@ import static org.springframework.web.servlet.function.RouterFunctions.route;
 @Import(GatewayInfrastructureIT.ProbeConfiguration.class)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class GatewayInfrastructureIT {
+    private static final String LEGACY_BATCH_ID = "a".repeat(32);
 
     @Container
     static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.0")
@@ -58,7 +63,17 @@ class GatewayInfrastructureIT {
             .withExposedPorts(6379);
 
     @DynamicPropertySource
-    static void configureDependencies(DynamicPropertyRegistry properties) {
+    static void configureDependencies(DynamicPropertyRegistry properties) throws SQLException {
+        Flyway.configure().dataSource(MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword())
+                .target("3").load().migrate();
+        try (var connection = DriverManager.getConnection(MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword());
+             var insert = connection.prepareStatement("""
+                     INSERT INTO batch_jobs (id,user_id,token_id,idempotency_key,status,total,succeeded)
+                     VALUES (?,42,1,'legacy-batch','COMPLETED',1,1)
+                     """)) {
+            insert.setString(1, LEGACY_BATCH_ID);
+            assertEquals(1, insert.executeUpdate());
+        }
         properties.add("spring.datasource.url", MYSQL::getJdbcUrl);
         properties.add("spring.datasource.username", MYSQL::getUsername);
         properties.add("spring.datasource.password", MYSQL::getPassword);
@@ -80,7 +95,7 @@ class GatewayInfrastructureIT {
 
     @Test
     void migratesExactlyTheGatewayDesignTablesOnMySql8() throws Exception {
-        assertEquals("3", flyway.info().current().getVersion().getVersion());
+        assertEquals("4", flyway.info().current().getVersion().getVersion());
         Set<String> tables = new HashSet<>();
         try (var connection = dataSource.getConnection();
              var statement = connection.prepareStatement(
@@ -100,7 +115,29 @@ class GatewayInfrastructureIT {
     @Test
     void doesNotReapplyAnAppliedMigration() {
         assertEquals(0, flyway.migrate().migrationsExecuted);
-        assertEquals(3, flyway.info().applied().length);
+        assertEquals(4, flyway.info().applied().length);
+    }
+
+    @Test
+    void batchHistoryMigrationPreservesV3DataAndAddsOrderedIndex() throws SQLException {
+        try (var connection = dataSource.getConnection();
+             var batch = connection.prepareStatement("SELECT status,succeeded FROM batch_jobs WHERE id=?")) {
+            batch.setString(1, LEGACY_BATCH_ID);
+            try (var row = batch.executeQuery()) {
+                assertTrue(row.next());
+                assertEquals("COMPLETED", row.getString("status"));
+                assertEquals(1, row.getInt("succeeded"));
+            }
+            try (var index = connection.prepareStatement("""
+                    SELECT column_name FROM information_schema.statistics
+                    WHERE table_schema=DATABASE() AND table_name='batch_jobs' AND index_name='idx_batch_user_created_id'
+                    ORDER BY seq_in_index
+                    """); var rows = index.executeQuery()) {
+                var columns = new ArrayList<String>();
+                while (rows.next()) { columns.add(rows.getString(1)); }
+                assertEquals(List.of("user_id", "created_at", "id"), columns);
+            }
+        }
     }
 
     @Test

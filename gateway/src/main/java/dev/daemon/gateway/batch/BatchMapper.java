@@ -1,13 +1,16 @@
 package dev.daemon.gateway.batch;
 
 import org.apache.ibatis.annotations.*;
+import java.time.LocalDateTime;
 import java.util.List;
 
 @Mapper
 public interface BatchMapper {
     record Job(String id, long userId, long tokenId, String status, int total, int succeeded, int failed) {}
+    record Summary(String id, String status, int total, int succeeded, int failed, LocalDateTime createdAt) {}
     record Item(long id, String jobId, String requestId, String body, String status, int attempts,
                 String result, String error) {}
+    record ItemProgress(String requestId, String status, int attempts, String result, String error) {}
     record Ticket(long id, int generation) {}
 
     @Insert("""
@@ -41,11 +44,32 @@ public interface BatchMapper {
     @Select(JOB + " AND user_id=#{user}")
     Job owned(String id, long user);
 
+    @Select("SELECT created_at FROM batch_jobs WHERE id=#{id} AND user_id=#{user}")
+    LocalDateTime cursorTime(long user, String id);
+
+    @Select("""
+        <script>
+        SELECT id,status,total,succeeded,failed,created_at FROM batch_jobs
+        WHERE user_id=#{user}
+        <if test="beforeTime != null">
+          AND (created_at &lt; #{beforeTime} OR (created_at=#{beforeTime} AND id &lt; #{beforeId}))
+        </if>
+        ORDER BY created_at DESC, id DESC LIMIT #{limit}
+        </script>
+        """)
+    List<Summary> history(long user, LocalDateTime beforeTime, String beforeId, int limit);
+
     @Select(JOB + " FOR UPDATE")
     Job lock(String id);
 
-    @Select(ITEM + " WHERE job_id=#{job} ORDER BY id")
-    List<Item> items(String job);
+    @Select("""
+        <script>
+        SELECT request_id,status,attempts,
+        <choose><when test="includeResults">result</when><otherwise>NULL AS result</otherwise></choose>,error
+        FROM batch_items WHERE job_id=#{job} ORDER BY id
+        </script>
+        """)
+    List<ItemProgress> itemProgress(String job, boolean includeResults);
 
     @Select("SELECT job_id FROM batch_items WHERE id=#{id}")
     String jobId(long id);
@@ -55,6 +79,13 @@ public interface BatchMapper {
 
     @Update("UPDATE batch_jobs SET status='CANCELLED',finished_at=NOW(3) WHERE id=#{id} AND status='RUNNING'")
     int cancel(String id);
+
+    @Select("""
+        SELECT i.request_id FROM batch_items i
+        JOIN billing_records b ON b.request_id=i.request_id AND b.status=1
+        WHERE i.job_id=#{job} AND i.status='PENDING' AND i.attempts>0 ORDER BY i.id
+        """)
+    List<String> pendingReservations(String job);
 
     @Update("UPDATE batch_items SET status='CANCELLED' WHERE job_id=#{job} AND status='PENDING'")
     int cancelPending(String job);
