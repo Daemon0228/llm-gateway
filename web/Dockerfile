@@ -4,6 +4,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund --registry=https://registry.npmjs.org
 COPY index.html vite.config.ts tsconfig.json ./
 COPY src ./src
+ARG VITE_BATCH_ENABLED=false
 RUN npm run build
 
 FROM nginx:alpine

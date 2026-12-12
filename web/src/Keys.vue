@@ -2,6 +2,8 @@
 import { ref, reactive, onMounted } from 'vue'
 import { api, cents, list, previewMicro, time, useTask, type Key } from './api'
 
+defineProps<{ batchEnabled: boolean }>()
+const emit = defineEmits<{ openBatch: [key: string] }>()
 const keys = ref<Key[]>([]), show = ref(false), secret = ref(''), editing = ref<Key | null>(null)
 const disable = ref<Key | null>(null)
 const form = reactive({ name: '', models: '', quota: '', rpm: 60, tpm: 100000, expiry: '' })
@@ -94,6 +96,7 @@ async function copy() {
     <div class="form-actions">
       <input :value="secret" aria-label="新 Key 明文" readonly spellcheck="false" class="mono">
       <button class="primary" @click="copy">复制密钥</button>
+      <button v-if="batchEnabled" class="secondary" @click="emit('openBatch', secret)">用此 Key 新建批次</button>
       <button class="secondary" @click="secret = ''">已保存，关闭</button>
     </div>
   </section>

@@ -3,15 +3,19 @@ import { computed, ref, watch } from 'vue'
 import { api, session, useTask, type Session } from './api'
 import Overview from './Overview.vue'
 import Keys from './Keys.vue'
+import Batches from './Batches.vue'
 import Records from './Records.vue'
 import Channels from './Channels.vue'
 import Prices from './Prices.vue'
 import Budget from './Budget.vue'
 import Reconcile from './Reconcile.vue'
 
+const batchEnabled = import.meta.env.VITE_BATCH_ENABLED === 'true'
+const batchKey = ref(''), lastBatch = ref('')
 const menu = [
   { key: 'usage', label: '用量总览', icon: 'M4 18V8m5 10V4m5 14v-7m5 7v-4' },
   { key: 'keys', label: 'API Keys', icon: 'M15 7a4 4 0 1 1-7.4 2.1L3 13.7V17h3.3l1.4-1.4v-1.9h1.9l1.3-1.3A4 4 0 0 1 15 7Z' },
+  ...(batchEnabled ? [{ key: 'batches', label: '批量任务', icon: 'M3 5h3v3H3zM10 6.5h11M3 11h3v3H3zM10 12.5h11M3 17h3v3H3zM10 18.5h11' }] : []),
   { key: 'logs', label: '调用日志', icon: 'M4 6h16M4 12h16M4 18h10' },
   { key: 'ledger', label: '额度流水', icon: 'M5 4h14v16H5zM8 9h8M8 13h8M8 17h5' },
 ]
@@ -34,8 +38,12 @@ function login() {
     password.value = ''
   })
 }
-function navigate(key: string, id = '') { requestFilter.value = id; current.value = key }
-watch(session, () => navigate('usage'))
+function navigate(key: string, id = '') {
+  if (key !== 'batches') batchKey.value = ''
+  requestFilter.value = id
+  current.value = key
+}
+watch(session, () => { lastBatch.value = ''; navigate('usage') })
 </script>
 
 <template>
@@ -157,7 +165,10 @@ watch(session, () => navigate('usage'))
       </div>
       <main>
         <Overview v-if="current === 'usage'" @open-logs="navigate('logs')" />
-        <Keys v-else-if="current === 'keys'" />
+        <Keys v-else-if="current === 'keys'" :batch-enabled="batchEnabled"
+              @open-batch="key => { batchKey = key; navigate('batches') }" />
+        <Batches v-else-if="current === 'batches' && batchEnabled" :initial-key="batchKey" :last-id="lastBatch"
+                 @remember="id => lastBatch = id" @open-keys="navigate('keys')" @open-ledger="id => navigate('ledger', id)" />
         <Records v-else-if="current === 'logs' || current === 'ledger'" :key="current + requestFilter"
                  :mode="current" :initial-id="requestFilter" @open-ledger="id => navigate('ledger', id)" />
         <Channels v-else-if="current === 'channels'" />

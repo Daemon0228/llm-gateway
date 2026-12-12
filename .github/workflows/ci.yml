@@ -24,6 +24,7 @@ jobs:
       - name: Typecheck and build Vue management console
         run: |
           npm --prefix web ci
+          npm --prefix web test
           npm --prefix web run build
       - name: Prepare ephemeral test credentials
         run: java deploy/PrepareEnvironment.java --ci

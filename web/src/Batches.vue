@@ -1,0 +1,329 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useTask } from './api'
+import { BATCH_POLL_INTERVAL, batchRetryDelay, isTransientBatchStatus } from './batchPolling'
+
+interface Item {
+  requestId: string
+  status: string
+  attempts: number
+  error: string | null
+  result: { choices?: { message?: { content?: string } }[] } | null
+}
+interface Job { id: string; status: string; total: number; succeeded: number; failed: number; items: Item[] }
+interface BatchSummary extends Omit<Job, 'items'> { createdAt: string }
+interface HistoryPage { items: BatchSummary[]; nextCursor: string | null }
+
+class BatchRequestError extends Error {
+  constructor(message: string, readonly retryable: boolean) { super(message) }
+}
+
+const props = defineProps<{ initialKey: string; lastId: string }>()
+const emit = defineEmits<{ openLedger: [id: string]; remember: [id: string]; openKeys: [] }>()
+const { busy, error, notice, run } = useTask()
+const key = ref(props.initialKey), model = ref(''), models = ref<string[]>([]), prompts = ref('')
+const lookup = ref(Boolean(props.lastId && !props.initialKey)), jobId = ref(props.lastId)
+const job = ref<Job | null>(null), confirmCancel = ref(false)
+const history = ref<BatchSummary[] | null>(null), nextCursor = ref<string | null>(null)
+const lines = computed(() => prompts.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean))
+const pending = computed(() => job.value?.items.filter(i => i.status === 'PENDING').length ?? 0)
+const active = computed(() => job.value?.items.filter(i => i.status === 'RUNNING').length ?? 0)
+const done = computed(() => (job.value?.total ?? 0) - pending.value - active.value)
+const states: Record<string, string> = {
+  RUNNING: '执行中', PENDING: '等待中', SUCCEEDED: '成功', FAILED: '失败', CANCELLED: '已取消',
+  COMPLETED: '全部完成', PARTIAL: '有请求失败',
+}
+const errors: Record<string, string> = {
+  invalid_api_key: 'Key 无效或已停用，请检查后重试。', expired_api_key: 'Key 已过期，请更换后重试。',
+  batch_not_found: '未找到该批次，请核对批次 ID 与 Key 所属账号。', model_not_allowed: '当前 Key 无权调用该模型。',
+  price_unavailable: '模型尚未定价', rate_limit_exceeded: '超过速率限制', no_available_channel: '暂无可用渠道',
+  upstream_timeout: '上游超时', upstream_error: '上游返回错误', upstream_io: '上游连接中断',
+  insufficient_department_quota: '部门额度不足', insufficient_user_quota: '个人额度不足',
+  insufficient_key_quota: 'Key 额度不足', billing_closed: '预扣已关闭', database_unavailable: '数据库暂不可用，请稍后重试。',
+}
+let idem = crypto.randomUUID()
+let timer: ReturnType<typeof setTimeout> | undefined
+const retrying = ref(false)
+let pollFailures = 0
+const controller = new AbortController()
+watch([model, prompts], () => { idem = crypto.randomUUID() })
+watch(key, () => {
+  models.value = []; model.value = ''; error.value = ''
+  history.value = null; nextCursor.value = null
+  idem = crypto.randomUUID()
+})
+onBeforeUnmount(() => { clearTimeout(timer); controller.abort() })
+onMounted(() => { if (props.initialKey) loadModels() })
+
+async function request<T>(path: string, body?: object, idempotencyKey?: string,
+                          signal = controller.signal): Promise<T> {
+  const headers: Record<string, string> = { Authorization: 'Bearer ' + key.value.trim() }
+  if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey
+  if (body) headers['Content-Type'] = 'application/json'
+  let response: Response
+  try {
+    response = await fetch('/v1/' + path, { method: body ? 'POST' : 'GET', headers,
+      body: body ? JSON.stringify(body) : undefined, signal, cache: 'no-store' })
+  } catch (cause) {
+    if (controller.signal.aborted) throw cause
+    throw new BatchRequestError('暂时无法连接网关，请稍后重试。', true)
+  }
+  const data = await response.json().catch(() => null)
+  if (!response.ok || !data) {
+    throw new BatchRequestError(errors[data?.error?.code] ?? (response.status === 413 ? '请求超过 1 MiB，请拆成多个批次。'
+      : '请求失败，请检查网关连接和批量服务后重试。'), response.ok || isTransientBatchStatus(response.status))
+  }
+  return data as T
+}
+
+function loadModels() {
+  return run(async () => {
+    const result = await request<{ data: { id: string }[] }>('models')
+    models.value = result.data.map(row => row.id)
+    model.value = models.value[0] ?? ''
+    if (!model.value) throw new Error('这个 Key 没有可用模型，请检查模型权限与渠道配置。')
+  })
+}
+
+function loadHistory(before?: string) {
+  return run(async () => {
+    const page = await request<HistoryPage>(before ? 'batches?before=' + encodeURIComponent(before) : 'batches')
+    history.value = before ? [...(history.value ?? []), ...page.items] : page.items
+    nextCursor.value = page.nextCursor
+  })
+}
+
+function openBatch(id: string) {
+  jobId.value = id
+  return submit()
+}
+
+function schedulePoll(delay: number) {
+  if (!controller.signal.aborted) timer = setTimeout(() => run(() => refresh(true)), delay)
+}
+
+function retryPoll(cause: unknown) {
+  if (!controller.signal.aborted && (active.value || pending.value)
+      && cause instanceof BatchRequestError && cause.retryable) {
+    retrying.value = true
+    schedulePoll(batchRetryDelay(++pollFailures))
+    return true
+  }
+  retrying.value = false
+  return false
+}
+
+async function refresh(poll = false) {
+  clearTimeout(timer)
+  const cached = poll ? job.value : null
+  const query = cached ? '?knownSucceeded=' + cached.succeeded : ''
+  let next: Job
+  try {
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)])
+    next = await request<Job>('batches/' + jobId.value + query, undefined, undefined, signal)
+  } catch (cause) {
+    if (retryPoll(cause) && poll) return
+    throw cause
+  }
+  retrying.value = false
+  pollFailures = 0
+  if (cached && cached.succeeded === next.succeeded) {
+    const results = new Map(cached.items.map(item => [item.requestId, item.result]))
+    next.items = next.items.map(item => ({ ...item, result: item.result ?? results.get(item.requestId) ?? null }))
+  }
+  job.value = next
+  if (!pending.value) confirmCancel.value = false
+  if (active.value || pending.value) schedulePoll(BATCH_POLL_INTERVAL)
+}
+
+function submit() {
+  return run(async () => {
+    if (!lookup.value) {
+      const requests = lines.value.map(content => ({ model: model.value, messages: [{ role: 'user', content }] }))
+      const result = await request<{ id: string }>('batches', { requests }, idem)
+      jobId.value = result.id
+      lookup.value = true
+      idem = crypto.randomUUID()
+    }
+    await refresh()
+    emit('remember', jobId.value)
+  })
+}
+
+function cancel() {
+  return run(async () => {
+    clearTimeout(timer)
+    try {
+      await request('batches/' + jobId.value + '/cancel', {})
+    } catch (cause) {
+      retryPoll(cause)
+      throw cause
+    }
+    confirmCancel.value = false
+    await refresh()
+  })
+}
+
+function reset(search: boolean) {
+  clearTimeout(timer)
+  retrying.value = false
+  pollFailures = 0
+  job.value = null
+  lookup.value = search
+  history.value = null; nextCursor.value = null
+  if (search) jobId.value = props.lastId
+  confirmCancel.value = false
+  error.value = ''; notice.value = ''
+}
+
+async function copyId() {
+  try { await navigator.clipboard.writeText(jobId.value); notice.value = '已复制批次 ID。' }
+  catch { error.value = '请选中批次 ID 手动复制。' }
+}
+
+function download() {
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(job.value, null, 2)], { type: 'application/json' }))
+  link.download = 'batch-' + jobId.value + '.json'
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+}
+</script>
+
+<template>
+  <header class="page-head">
+    <div>
+      <h1>批量任务</h1>
+      <p>{{ job ? '按提交顺序查看结果。' : '一行一个问题，网关会逐条调用模型并单独计费。' }}</p>
+    </div>
+    <div class="form-actions">
+      <button v-if="job" class="secondary" :disabled="busy" @click="reset(true)">查询批次</button>
+      <button class="secondary" :disabled="busy" @click="reset(job ? false : !lookup)">{{ job || lookup ? '新建批次' : '查询批次' }}</button>
+    </div>
+  </header>
+
+  <p v-if="error" class="feedback error" role="alert">{{ error }}</p>
+  <p v-if="notice" class="feedback success" role="status">{{ notice }}</p>
+  <p v-if="retrying" class="muted" role="status">连接暂时中断，正在重试。已显示的结果已保留。</p>
+
+  <form v-if="!job" class="panel editor batch-form" @submit.prevent="submit">
+    <div class="fields">
+      <div class="field">
+        <label>网关 Key
+          <input v-model.trim="key" type="password" autocomplete="off" placeholder="sk-…" pattern="sk-.+" :disabled="busy" required>
+        </label>
+        <div class="field-hint">离开页面后清除。<button class="text-button" type="button" @click="emit('openKeys')">前往 API Keys</button></div>
+      </div>
+      <label v-if="lookup">批次 ID
+        <input v-model.trim="jobId" class="mono" pattern="[a-f0-9]{32}" required placeholder="32 位批次 ID" :disabled="busy">
+      </label>
+      <div v-else class="field">
+        <label for="batch-model">调用模型</label>
+        <div class="model-row">
+          <select id="batch-model" v-model="model" :disabled="busy || !models.length" required>
+            <option value="" disabled>读取 Key 可用的模型</option>
+            <option v-for="id in models" :key="id" :value="id">{{ id }}</option>
+          </select>
+          <button type="button" class="secondary" :disabled="busy || !key.startsWith('sk-')" @click="loadModels">读取模型</button>
+        </div>
+      </div>
+    </div>
+    <div v-if="!lookup" class="field">
+      <div class="between">
+        <label for="questions">问题列表</label>
+        <span class="field-hint" :class="{ over: lines.length > 100 }">{{ lines.length }} / 100 条</span>
+      </div>
+      <textarea id="questions" v-model="prompts" rows="8" :disabled="busy" required
+                :placeholder="'例如，解释什么是模型网关。\n再换一行，写下第二个问题。'"></textarea>
+      <small class="field-hint">{{ lines.length > 100 ? '超过 100 条，请拆分后提交。' : '自动跳过空行。问题和结果会保存在网关数据库中，请勿输入密钥。' }}</small>
+    </div>
+    <div class="form-actions">
+      <button class="primary" :disabled="busy || !key || (!lookup && (!model || !lines.length || lines.length > 100))">
+        {{ busy ? '处理中…' : lookup ? '查询结果' : lines.length ? '提交 ' + lines.length + ' 条请求' : '提交批次' }}
+      </button>
+      <button v-if="lookup" type="button" class="secondary" :disabled="busy || !key.startsWith('sk-')" @click="loadHistory()">
+        {{ history ? '刷新历史' : '查看历史' }}
+      </button>
+    </div>
+  </form>
+
+  <section v-else class="panel batch-result">
+    <div class="editor">
+      <div class="between">
+        <div class="form-actions">
+          <h2>{{ states[job.status] }}</h2>
+          <span class="muted" aria-live="polite">已处理 {{ done }} / {{ job.total }} 条</span>
+        </div>
+        <div class="form-actions">
+          <button v-if="pending && !confirmCancel" class="secondary" :disabled="busy" @click="confirmCancel = true">取消待处理项</button>
+          <button class="secondary" :disabled="busy" @click="run(refresh)">刷新</button>
+          <button class="primary" @click="download">导出 JSON</button>
+        </div>
+      </div>
+      <progress aria-label="批次进度" :max="job.total" :value="done"></progress>
+      <div class="between">
+        <span class="totals">成功 {{ job.succeeded }}　失败 {{ job.failed }}　执行中 {{ active }}　等待 {{ pending }}　已取消 {{ done - job.succeeded - job.failed }}</span>
+        <div class="row-actions"><code>{{ job.id }}</code><button class="text-button" @click="copyId">复制批次 ID</button></div>
+      </div>
+      <div v-if="confirmCancel" class="form-actions">
+        <span>确认取消 {{ pending }} 条等待中的请求？已开始的请求仍会计费。</span>
+        <button class="danger" :disabled="busy" @click="cancel">确认取消</button>
+        <button class="secondary" @click="confirmCancel = false">继续执行</button>
+      </div>
+    </div>
+    <ol>
+      <li v-for="(item, index) in job.items" :key="item.requestId">
+        <div class="between">
+          <div class="row-actions">
+            <strong>第 {{ index + 1 }} 条</strong>
+            <span class="status-pill" :class="item.status === 'SUCCEEDED' ? 'healthy' : item.status === 'FAILED' ? 'attention' : 'inactive'">{{ states[item.status] }}</span>
+            <span class="muted">尝试 {{ item.attempts }} 次</span>
+          </div>
+          <button v-if="item.status === 'SUCCEEDED'" class="text-button" @click="emit('openLedger', item.requestId)">查看流水</button>
+        </div>
+        <p v-if="item.result">{{ item.result.choices?.[0]?.message?.content ?? JSON.stringify(item.result) }}</p>
+        <p v-else-if="item.error && item.status === 'FAILED'" class="over">{{ errors[item.error] ?? item.error }}</p>
+      </li>
+    </ol>
+  </section>
+
+  <section v-if="lookup && !job && history" aria-labelledby="batch-history-title">
+    <h2 id="batch-history-title">批次历史</h2>
+    <p v-if="!history.length" class="muted">当前账号还没有批次。</p>
+    <ol v-else>
+      <li v-for="batch in history" :key="batch.id">
+        <div class="between">
+          <div class="row-actions">
+            <span>{{ states[batch.status] ?? batch.status }}</span>
+            <span class="totals">{{ batch.createdAt.replace('T', ' ') }} · 共 {{ batch.total }} 条 · 成功 {{ batch.succeeded }} · 失败 {{ batch.failed }}</span>
+            <code>{{ batch.id }}</code>
+          </div>
+          <button type="button" class="secondary" :disabled="busy" @click="openBatch(batch.id)">查看结果</button>
+        </div>
+      </li>
+    </ol>
+    <button v-if="nextCursor" type="button" class="secondary" :disabled="busy" @click="loadHistory(nextCursor)">加载更多</button>
+  </section>
+</template>
+
+<style scoped>
+.batch-form, .batch-result { box-shadow: none; }
+.between, .model-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.model-row select { flex: 1 1 12rem; min-width: 0; }
+.batch-form textarea { line-height: 1.8; font-weight: 400; }
+.batch-form button:disabled { cursor: not-allowed; }
+.batch-form .text-button, .batch-result .text-button { min-height: 28px; padding: 0 4px; }
+.over { color: var(--crimson); }
+progress { width: 100%; height: 9px; border: 0; background: var(--tint); border-radius: 5px; overflow: hidden; accent-color: var(--accent); }
+progress::-webkit-progress-bar { background: var(--tint); }
+progress::-webkit-progress-value { background: var(--accent); }
+.totals, code { font-size: var(--text-sm); font-variant-numeric: tabular-nums; color: var(--muted); overflow-wrap: anywhere; }
+code { font-family: var(--font-mono); }
+ol { list-style: none; padding: 0; margin: 0; }
+li { border-top: 1px solid var(--line); padding: 16px 22px; }
+li p { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 8px; line-height: 1.7; }
+@media (max-width: 600px) {
+  .batch-result .editor, .batch-form, li { padding: 16px; }
+  .batch-form .field, .batch-form .fields { min-width: 0; }
+}
+</style>
