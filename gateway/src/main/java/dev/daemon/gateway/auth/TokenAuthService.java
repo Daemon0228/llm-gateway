@@ -45,6 +45,10 @@ public class TokenAuthService {
         return principal;
     }
 
+    public TokenPrincipal forBatch(long tokenId, long userId) {
+        return validate(tokens.findForBatch(tokenId, userId));
+    }
+
     private TokenPrincipal validate(TokenPrincipal principal) {
         if (principal == null || principal.tokenStatus() != 1 || principal.userStatus() != 1 || principal.deptStatus() != 1) {
             throw new GatewayException(401, "invalid_api_key", "The gateway API key is invalid or disabled");
