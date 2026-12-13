@@ -1,6 +1,8 @@
 # llm-gateway
 
-这是一个用于学习和简历展示的 Java 后端项目，业务背景是假设的企业内部统一模型服务平台。施工依据是设计文档 v0.4。当前已完成第一阶段 M0 至 M8，覆盖基础设施、转发、计费、对账、限流、渠道容错、Harness 接入、管理后台与异步日志压测。
+这是一个用于学习和简历展示的 Java 后端项目，业务背景是假设的企业内部统一模型服务平台。第一阶段 M0 至 M8 覆盖转发、计费、对账、限流、渠道容错、Harness 接入、管理后台与异步日志压测。当前分支还包含部门额度分片、双实例部署、监控看板和异步批量请求。Flyway 最新迁移为 V4。
+
+[批量任务与账单](docs/milestones/S2-batch.md) · [双实例部署](#双实例与批量任务) · [监控](docs/milestones/S2-observability.md) · [故障实测](docs/fault-injection.md) · [本地验收](docs/milestones/S2-verification.md)
 
 ## 来源与当前状态
 
@@ -8,7 +10,7 @@
 
 M0 由 Codex 建立 Java 21、Spring Boot 3.5.16 的 Maven 双模块工程，引入 MyBatis、Flyway、真实 MySQL 8 / Redis 7 集成测试和独立 mock 服务。旧业务代码尚未迁移到运行模块，避免旧表、旧接口与 v0.4 混用；后续按里程碑从首个提交读取、复核和重写。M2 已保留原版预扣的复现实验。
 
-M1 由 Codex 实现网关 Key 的 SHA-256 鉴权、Redis 60 秒缓存、渠道 Key 的 AES-GCM 加密、`/v1/models`、单渠道普通与 SSE 转发、同步调用日志。官方 OpenAI Java SDK 4.119.0 在集成测试中实际调用网关，再通过网络访问独立的 mock 进程。验证记录见 [M1](docs/milestones/M1.md)。
+M1 由 Codex 实现网关 Key 的 SHA-256 鉴权、Redis 鉴权缓存（集群版改为 5 秒）、渠道 Key 的 AES-GCM 加密、`/v1/models`、单渠道普通与 SSE 转发、同步调用日志。官方 OpenAI Java SDK 4.119.0 在集成测试中实际调用网关，再通过网络访问独立的 mock 进程。验证记录见 [M1](docs/milestones/M1.md)。
 
 M2 已接入 MySQL 计价、部门和个人及可选 Key 额度、预扣与结算、超时释放。模型缺价时返回 503，任一级额度不足返回 402。普通转发保留上游 JSON，流式转发保留 SSE 事件，并请求最终 usage；缺失 usage 时用 jtokkit 估算，在日志中标记。
 
@@ -23,6 +25,10 @@ M6 通过 `integrations/harness/gateway.patch` 给 Coding Agent Harness 提供�
 M7 提供 Swagger 和 Vue 3 管理台。平台管理员管理渠道、价格和部门预算，部门负责人调整本部门员工额度，每个用户管理自己的 Key、查看调用日志、额度流水和用量。用真实 Harness 跑完整操作的命令见 [M7 演示](docs/milestones/M7.md#复现)。
 
 M8 在请求结算后把调用日志放入内存队列，由后台批写 MySQL。日志和用量页会短暂延迟，额度与账单仍随同步事务提交。
+
+S2 在集群配置下开放 `/v1/batches`。MySQL 保存作业、每条请求和待发布事件，RabbitMQ 分发任务与延迟重试。管理台支持一行一个问题、按账号查历史、筛选、逐条查账和 JSON / CSV 导出。仅保留在当前页面的未扣款失败项可生成重试草稿，提交前需要本人确认。
+
+S3 把同一部门的预算分散到多个子账户。默认分为 8 份，配置和再平衡规则见 [部门额度分片](docs/milestones/S3-hot-account.md)。
 
 ## 本地 k6 压测
 
@@ -76,7 +82,7 @@ mvn -B -ntp verify
 
 测试密钥不打印、不写入源码或配置；一次性测试数据库随容器销毁。持久数据库中的渠道密文应使用稳定的环境加密密钥。CI 通过 `java deploy/PrepareEnvironment.java --ci` 向 GitHub 的临时环境导出文件写入随机测试值。
 
-Surefire 执行普通单元测试和 mock 的 HTTP 测试；Failsafe 执行真实 MySQL 8 / Redis 7 集成测试。`RelayIT` 启动打包后的独立 mock JVM，验证官方 SDK、同步日志和客户端断开。根工程先打包 mock，再执行网关测试；首次只测 gateway 时应先运行 `mvn -B -ntp -pl mock-upstream package`。没有 Docker 会报错，不会跳过容器验收。
+Surefire 执行普通单元测试和 mock 的 HTTP 测试；Failsafe 执行真实 MySQL 8 / Redis 7 集成测试，批量与故障测试还使用 RabbitMQ 3.13 和 Toxiproxy。`RelayIT` 启动打包后的独立 mock JVM，验证官方 SDK、同步日志和客户端断开。根工程先打包 mock，再执行网关测试；首次只测 gateway 时应先运行 `mvn -B -ntp -pl mock-upstream package`。没有 Docker 会报错，不会跳过容器验收。
 
 ## Compose 部署
 
@@ -89,7 +95,7 @@ mvn -B -ntp -pl gateway -am test-compile failsafe:integration-test failsafe:veri
 docker compose ps
 ```
 
-初始化脚本生成只保存在本地 `.env` 的数据库口令，已有 `.env` 时跳过初始化命令。使用渠道密文需要从进程环境设置 `ENCRYPTION_KEY`，管理台登录还需要 `JWT_SECRET`。SDK 验收在一次性容器内准备账号、Key 哈希和加密渠道。
+初始化脚本为新 `.env` 生成数据库口令、JWT 密钥、RabbitMQ 口令和 Grafana 管理密码。已有 `.env` 时跳过初始化命令，保留旧库的凭据。使用渠道密文需要从进程环境设置稳定的 `ENCRYPTION_KEY`，管理台登录需要 `JWT_SECRET`。SDK 验收在一次性容器内准备账号、Key 哈希和加密渠道。
 
 默认访问地址：[网关健康检查](http://localhost:18080/actuator/health)、[mock 健康检查](http://localhost:18081/actuator/health)。MySQL 和 Redis 分别绑定本机 13306、16379，避免占用常见的本地服务端口。端口可通过 `.env` 修改。表只由网关启动时的 Flyway 迁移创建。
 
@@ -113,6 +119,22 @@ mock 提供 `POST /v1/chat/completions`，支持 JSON、SSE、可配置延迟、
 docker compose down
 ```
 
+## 双实例与批量任务
+
+基础 Compose 仍默认关闭批量任务。首次运行时按上节准备本地配置。确认 `ENCRYPTION_KEY`、`JWT_SECRET`、`RABBITMQ_PASSWORD` 和 `GRAFANA_ADMIN_PASSWORD` 已设置。旧环境缺失的变量可单独从进程环境传入。以下命令用单独的项目名隔离数据卷，启动前确保本机端口空闲。已有数据库上升级前应先备份，单实例启动也会执行 V3、V4 迁移。
+
+```sh
+docker compose -p gateway-cluster -f docker-compose.yml -f compose.cluster.yml --profile observability build gateway mock-upstream edge
+docker compose -p gateway-cluster -f docker-compose.yml -f compose.cluster.yml --profile observability up --no-build -d
+docker compose -p gateway-cluster -f docker-compose.yml -f compose.cluster.yml --profile observability ps
+```
+
+[集群管理台](http://127.0.0.1:18084/) 使用 Nginx 同源转发给两个网关。[Prometheus](http://127.0.0.1:19090/targets) 分别展示两个节点，[Grafana](http://127.0.0.1:13000/) 提供本机只读看板。空库需要预置用户并配置渠道、模型价格和额度。想直接用本地模拟数据体验，可按 [验收说明](docs/milestones/S2-verification.md) 启动一次性演示。
+
+```sh
+docker compose -p gateway-cluster -f docker-compose.yml -f compose.cluster.yml --profile observability down
+```
+
 ## CI 与学习材料
 
 GitHub Actions 配置执行 Java 21 的 `mvn verify`，随后构建 Compose 并执行冒烟检查。按任务要求未推送远程仓库，所以没有远程 CI 绿色结论。
@@ -126,6 +148,10 @@ GitHub Actions 配置执行 Java 21 的 `mvn verify`，随后构建 Compose 并�
 - [M6 讲解与验收记录](docs/milestones/M6.md)
 - [M7 讲解与验收记录](docs/milestones/M7.md)
 - [M8 讲解与验收记录](docs/milestones/M8.md)
+- [S2 双实例与并发隔离](docs/milestones/S2-cluster.md)
+- [S2 批量任务、历史与导出](docs/milestones/S2-batch.md)
+- [S2 监控与问题定位](docs/milestones/S2-observability.md)
+- [S2 本地验收](docs/milestones/S2-verification.md)
 - [S3 部门热点额度子账户拆分与再平衡](docs/milestones/S3-hot-account.md)
 - [第一阶段安全自查记录](docs/security-review.md)
 - [设计决策](docs/decisions.md)

@@ -35,7 +35,7 @@
 24. 虚拟线程很便宜，那 HikariCP 连接池还要不要限制大小？一万个虚拟线程同时抢 20 个数据库连接会怎样？
 25. 日志用阻塞队列异步写，进程被 kill 时会丢多少条？优雅停机能保证什么、保证不了什么？账单为什么不能这么写？
 26. 压测时网关自身增加的延迟主要花在哪里？你是怎么定位的？
-27. 要扩到 10 个实例，哪些状态需要外置？（熔断器、渠道缓存、限流已经在 Redis 里了）
+27. 要扩到 10 个实例，哪些状态需要外置？当前实现中，熔断器、渠道缓存、鉴权缓存和限流分别放在哪里？
 28. 和 new-api 比，你的实现缺了什么？new-api 用 Go 写，Go 的 goroutine 和 Java 虚拟线程有什么异同？
 
 **设计开放题**
@@ -55,7 +55,7 @@
 **额度流水与对账**
 39. 有了余额字段，为什么还要流水表？只有流水、没有余额字段行不行？
 40. 余额和流水在同一个事务里写。流水写失败了会怎样？如果它们不在同一个库里呢？
-41. 唯一键 `(request_id, type)` 解决什么问题？已经有账单状态判断了，为什么还要它？
+41. 唯一键 `(request_id, type, account_id)` 解决什么问题？已经有账单状态判断了，为什么还要它？
 42. 对账发现余额比流水少了 10 元，你怎么排查？对账为什么只报告、不自动修？
 43. 流水有一亿条时，对账任务怎么跑才不拖慢线上？
 44. 三级账户按什么顺序加锁？两个请求以不同顺序锁同一批账户会怎样？预扣先锁账户再插账单，结算先改账单再锁账户，会不会死锁？怎么验证？
@@ -77,3 +77,23 @@
 56. MySQL 挂了，网关为什么选择拒绝请求，而不是先放行、事后补记账？
 57. 一个渠道变慢，怎么证明它没有拖垮其他渠道？舱壁为什么用信号量而不是线程池？
 58. 两个实例各自维护熔断状态，会有什么问题？什么时候值得把它放到 Redis？
+
+**批次历史与账务**
+59. 同一毫秒创建了多个批次，如何避免翻页重复或漏项？换一个用户提交的游标会怎样？
+60. 成功数没变时可以跳过哪些字段？取消待重试项会改变哪些金额？
+61. 如何区分未记账、已退款与零元结算？金额在 Java 和浏览器之间传递时可能在哪里丢失精度？
+62. 什么情况下可以把失败项填入新草稿？如果上游已经成功但响应丢失，重试有哪些风险？
+
+## 自测后定位源码
+
+| 题号 | 代码入口与实验 |
+| --- | --- |
+| 1–7、39–45 | [ChargeService.reserve / settle / release](../gateway/src/main/java/dev/daemon/gateway/billing/ChargeService.java) · [ChargeIT](../gateway/src/test/java/dev/daemon/gateway/ChargeIT.java) · [ReconcileIT](../gateway/src/test/java/dev/daemon/gateway/ReconcileIT.java) |
+| 8–10、59 | [批次游标](../gateway/src/main/java/dev/daemon/gateway/batch/BatchMapper.java) · [历史索引](../gateway/src/main/resources/db/migration/V4__batch_history_index.sql) |
+| 11–16 | [RateLimiter](../gateway/src/main/java/dev/daemon/gateway/ratelimit/RateLimiter.java) · [TokenCache](../gateway/src/main/java/dev/daemon/gateway/auth/TokenCache.java) |
+| 17–22、57–58 | [ChannelSelector](../gateway/src/main/java/dev/daemon/gateway/relay/ChannelSelector.java) · [CircuitBreaker](../gateway/src/main/java/dev/daemon/gateway/relay/CircuitBreaker.java) · [RelayService](../gateway/src/main/java/dev/daemon/gateway/relay/RelayService.java) |
+| 23–38 | [架构决策](decisions.md) · [日志批写](../gateway/src/main/java/dev/daemon/gateway/log/RequestLogWriter.java) · [压测](milestones/M8.md) |
+| 46–49、53 | [OutboxMapper.ready](../gateway/src/main/java/dev/daemon/gateway/batch/OutboxMapper.java) · [OutboxPublisher.publish / recover](../gateway/src/main/java/dev/daemon/gateway/batch/OutboxPublisher.java) · [BatchWorker.claim / succeed](../gateway/src/main/java/dev/daemon/gateway/batch/BatchWorker.java) |
+| 50–52 | [BatchQueues.topology / receive](../gateway/src/main/java/dev/daemon/gateway/batch/BatchQueues.java) · [BatchAndFaultIT](../gateway/src/test/java/dev/daemon/gateway/batch/BatchAndFaultIT.java) |
+| 54–56 | [GatewayMetrics.recordRequest](../gateway/src/main/java/dev/daemon/gateway/metrics/GatewayMetrics.java) · [故障注入](fault-injection.md) |
+| 60–62 | [BatchController.progress](../gateway/src/main/java/dev/daemon/gateway/batch/BatchController.java) · [批次查询](../gateway/src/main/java/dev/daemon/gateway/batch/BatchMapper.java) · [结果与草稿](../web/src/batchResults.ts) |
