@@ -104,17 +104,40 @@ def browser_check(bench, edge, browser):
     create_batch_key("额度不足演示", 1)
     question = "如何处理额度不足？"
     page.get_by_label("问题列表").fill(question)
+    # 先让网关真正完成创建，再丢弃回执。只有用户明确重试才可发送第二个 POST。
+    created_ids, submission_keys = [], []
+
+    def track_submission(request):
+        if request.method == "POST" and request.url == edge + "/v1/batches":
+            submission_keys.append(request.headers.get("idempotency-key"))
+
+    def lose_receipt(route):
+        response = route.fetch()
+        created_ids.append(response.json()["id"])
+        route.abort("connectionreset")
+
+    page.on("request", track_submission)
+    page.route("**/v1/batches", lose_receipt, times=1)
     button("提交 1 条请求").click()
+    page.get_by_role("alert").filter(has_text="未收到提交回执").wait_for()
+    assert len(created_ids) == len(submission_keys) == 1 and submission_keys[0]
+    # 已经确认批次 ID 后，中断第一次详情读取，页面应自动恢复且不再发送 POST。
+    page.route(edge + "/v1/batches/" + created_ids[0], lambda route: route.abort("connectionreset"), times=1)
+    button("重试提交 1 条请求").click()
+    page.get_by_text("正在重新查询进度", exact=False).wait_for()
+    page.get_by_role("heading", name="批次已提交").wait_for()
+    assert page.locator(".batch-result code").inner_text() == created_ids[0]
+    page.screenshot(path=str(bench.directory / "batch-reconnecting.png"))
     draft = button("用 1 条失败项新建草稿")
     draft.wait_for(timeout=40000)
+    assert len(submission_keys) == 2 and submission_keys[0] == submission_keys[1]
+    assert page.locator(".batch-result code").inner_text() == created_ids[0]
     assert "Key 额度不足" in page.locator(".batch-result").inner_text()
     assert button("查看流水").count() == 0
     page.screenshot(path=str(bench.directory / "batch-failure.png"))
     draft.click()
     assert page.get_by_label("问题列表").input_value() == question
     assert button("提交 1 条请求").is_enabled()
-    assert bench.sql("SELECT COUNT(*) FROM batch_jobs;").strip() == "2"
-    assert bench.sql("SELECT COUNT(*) FROM billing_records;").strip() == "3"
     page.close()
     return result["id"]
 
@@ -123,6 +146,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--skip-build", action="store_true")
     parser.add_argument("--keep", action="store_true", help="Keep the newly created loopback-only demo after success")
+    parser.add_argument("--low-memory", action="store_true",
+                        help="Stop monitoring after checking both nodes, before launching the browser")
     parser.add_argument("--browser", default="msedge")
     args = parser.parse_args()
     bench = Bench(argparse.Namespace(departments=1, users_per_dept=1, dept_shards=8,
@@ -179,9 +204,13 @@ def main():
             SELECT GROUP_CONCAT(column_name ORDER BY seq_in_index) FROM information_schema.statistics
             WHERE table_schema=DATABASE() AND table_name='batch_jobs' AND index_name='idx_batch_user_created_id';
         """).strip() == "user_id,created_at,id"
+        browser_args = []
+        if args.low_memory:
+            bench.docker("stop", "grafana", "prometheus")
+            browser_args = ["--disable-gpu", "--disable-extensions", "--renderer-process-limit=2"]
         bench.seed()
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(channel=args.browser, headless=True)
+            browser = playwright.chromium.launch(channel=args.browser, headless=True, args=browser_args)
             try:
                 job = browser_check(bench, edge, browser)
             finally:
@@ -193,10 +222,18 @@ def main():
             FROM batch_items i JOIN billing_records b ON b.request_id=i.request_id WHERE i.job_id='{job}';
         """).strip().split()
         assert totals == ["3", "15", "3", "9"], totals
-        assert bench.sql("SELECT COUNT(*) FROM quota_accounts WHERE frozen_quota<>0;").strip() == "0"
-        assert bench.sql("SELECT COUNT(*) FROM billing_records WHERE status=1;").strip() == "0"
+        # 关闭浏览器后一次核对，减少峰值内存，也检查草稿没有在后台触发新提交。
+        counts = bench.sql("""
+            SELECT (SELECT COUNT(*) FROM batch_jobs),
+                   (SELECT COUNT(*) FROM billing_records),
+                   (SELECT COUNT(*) FROM quota_accounts WHERE frozen_quota<>0),
+                   (SELECT COUNT(*) FROM billing_records WHERE status=1);
+        """).strip().split()
+        assert counts == ["2", "3", "0", "0"], counts
+        if args.low_memory and args.keep:
+            bench.docker("start", "prometheus", "grafana")
         print("CLUSTER_PASS nodes_up=2 flyway=4 jobs=2 settled=3 cost_micro=15 settle_rows=9 frozen=0 "
-              "failed_uncharged=1 csv_rows=3 poll_recovered=1", flush=True)
+              "failed_uncharged=1 csv_rows=3 poll_recovered=1 receipt_reused=1 first_read_recovered=1", flush=True)
         print("EDGE", edge, "GRAFANA", dashboard, "BATCH", job, flush=True)
         keep = args.keep
     finally:

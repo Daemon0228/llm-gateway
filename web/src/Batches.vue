@@ -47,14 +47,18 @@ const errors: Record<string, string> = {
 let idem = crypto.randomUUID()
 let timer: ReturnType<typeof setTimeout> | undefined
 const retrying = ref(false)
+const missingReceipt = ref(false), awaitingFirstRead = ref(false)
 let pollFailures = 0
 const controller = new AbortController()
-watch([model, prompts], () => { idem = crypto.randomUUID() })
+function newSubmission() {
+  idem = crypto.randomUUID()
+  missingReceipt.value = false
+}
+watch([model, prompts, key], newSubmission)
 watch(key, () => {
   draft.value = null
   models.value = []; model.value = ''; error.value = ''
   history.value = null; nextCursor.value = null
-  idem = crypto.randomUUID()
 })
 onBeforeUnmount(() => { clearTimeout(timer); controller.abort() })
 onMounted(() => { if (props.initialKey) loadModels() })
@@ -73,7 +77,7 @@ async function request<T>(path: string, body?: object, idempotencyKey?: string,
     throw new BatchRequestError('暂时无法连接网关，请稍后重试。', true)
   }
   const data = await response.json().catch(() => null)
-  if (!response.ok || !data) {
+  if (!response.ok || !data || (idempotencyKey && !/^[a-f0-9]{32}$/.test(data.id))) {
     throw new BatchRequestError(errors[data?.error?.code] ?? (response.status === 413 ? '请求超过 1 MiB，请拆成多个批次。'
       : '请求失败，请检查网关连接和批量服务后重试。'), response.ok || isTransientBatchStatus(response.status))
   }
@@ -107,7 +111,7 @@ function schedulePoll(delay: number) {
 }
 
 function retryPoll(cause: unknown) {
-  if (!controller.signal.aborted && (active.value || pending.value)
+  if (!controller.signal.aborted && (awaitingFirstRead.value || active.value || pending.value)
       && cause instanceof BatchRequestError && cause.retryable) {
     retrying.value = true
     schedulePoll(batchRetryDelay(++pollFailures))
@@ -127,8 +131,10 @@ async function refresh(poll = false) {
     next = await request<Job>('batches/' + jobId.value + query, undefined, undefined, signal)
   } catch (cause) {
     if (retryPoll(cause) && poll) return
+    awaitingFirstRead.value = false
     throw cause
   }
+  awaitingFirstRead.value = false
   retrying.value = false
   pollFailures = 0
   job.value = mergePolledResults(cached, next)
@@ -140,12 +146,24 @@ function submit() {
   return run(async () => {
     if (!lookup.value) {
       const requests = lines.value.map(content => ({ model: model.value, messages: [{ role: 'user', content }] }))
-      const result = await request<{ id: string }>('batches', { requests }, idem)
+      let result: { id: string }
+      try {
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)])
+        result = await request<{ id: string }>('batches', { requests }, idem, signal)
+      } catch (cause) {
+        // 服务器可能已落库。用户主动重试相同内容时必须沿用同一幂等键。
+        if (!(cause instanceof BatchRequestError && cause.retryable)) throw cause
+        missingReceipt.value = true
+        return
+      }
       jobId.value = result.id
       draft.value = { id: result.id, model: model.value, questions: [...lines.value] }
       emit('remember', result.id)
       lookup.value = true
-      idem = crypto.randomUUID()
+      newSubmission()
+      // 拿到批次 ID 后只重试读取，首个快照到达前没有可用的进度计数。
+      awaitingFirstRead.value = true
+      return refresh(true)
     }
     await refresh()
     emit('remember', jobId.value)
@@ -170,6 +188,7 @@ function reset(search: boolean) {
   clearTimeout(timer)
   retrying.value = false
   pollFailures = 0
+  awaitingFirstRead.value = false
   job.value = null
   filter.value = 'all'
   if (!search) prompts.value = ''
@@ -186,7 +205,7 @@ function prepareRetry() {
   reset(false)
   model.value = draft.value.model
   prompts.value = questions
-  idem = crypto.randomUUID()
+  newSubmission()
   notice.value = '已填入未扣款的失败项。请核对内容，提交后会创建新批次并重新计费。'
 }
 
@@ -211,19 +230,33 @@ function download(format: 'json' | 'csv') {
   <header class="page-head">
     <div>
       <h1>批量任务</h1>
-      <p>{{ job ? '结果按提交顺序排列，导出包含当前批次的全部条目。' : '一行一个问题，网关会逐条调用模型并单独计费。' }}</p>
+      <p v-if="job">结果按提交顺序排列，导出包含当前批次的全部条目。</p>
+      <p v-else-if="lookup">使用提交账号下的有效 Key 查询批次。</p>
+      <p v-else>一行一个问题，网关会逐条调用模型并单独计费。</p>
     </div>
     <div class="form-actions">
-      <button v-if="job" class="secondary" :disabled="busy" @click="reset(true)">查询批次</button>
+      <button v-if="job || awaitingFirstRead" class="secondary" :disabled="busy" @click="reset(true)">查询批次</button>
       <button class="secondary" :disabled="busy" @click="reset(job ? false : !lookup)">{{ job || lookup ? '新建批次' : '查询批次' }}</button>
     </div>
   </header>
 
   <p v-if="error" class="feedback error" role="alert">{{ error }}</p>
   <p v-if="notice" class="feedback success" role="status">{{ notice }}</p>
-  <p v-if="retrying" class="muted" role="status">连接暂时中断，正在重试。已显示的结果已保留。</p>
+  <p v-if="retrying && job" class="muted" role="status">连接暂时中断，正在重试。已显示的结果已保留。</p>
+  <p v-if="missingReceipt && !lookup" class="feedback error" role="alert">
+    未收到提交回执。直接重试会沿用同一提交标识，网关只创建一次。更换 Key、修改问题或模型前，请先查询批次历史。
+  </p>
 
-  <form v-if="!job" class="panel editor batch-form" @submit.prevent="submit">
+  <section v-if="awaitingFirstRead" class="panel editor batch-result">
+    <h2>批次已提交</h2>
+    <div class="row-actions"><code>{{ jobId }}</code><button class="text-button" @click="copyId">复制批次 ID</button></div>
+    <p class="muted" role="status">{{ retrying ? '连接暂时中断，正在重新查询进度，无需再次提交。' : '正在读取进度…' }}</p>
+    <div v-if="retrying" class="form-actions">
+      <button class="secondary" :disabled="busy" @click="run(() => refresh(true))">立即查询</button>
+    </div>
+  </section>
+
+  <form v-else-if="!job" class="panel editor batch-form" @submit.prevent="submit">
     <div class="fields">
       <div class="field">
         <label>网关 Key
@@ -256,7 +289,7 @@ function download(format: 'json' | 'csv') {
     </div>
     <div class="form-actions">
       <button class="primary" :disabled="busy || !key || (!lookup && (!model || !lines.length || lines.length > 100))">
-        {{ busy ? '处理中…' : lookup ? '查询结果' : lines.length ? '提交 ' + lines.length + ' 条请求' : '提交批次' }}
+        {{ busy ? '处理中…' : lookup ? '查询结果' : lines.length ? (missingReceipt ? '重试提交 ' : '提交 ') + lines.length + ' 条请求' : '提交批次' }}
       </button>
       <button v-if="lookup" type="button" class="secondary" :disabled="busy || !key.startsWith('sk-')" @click="loadHistory()">
         {{ history ? '刷新历史' : '查看历史' }}
