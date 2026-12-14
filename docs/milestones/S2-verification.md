@@ -1,6 +1,6 @@
 # 批量任务与双实例验收
 
-本机验证日期为 2026-12-12 至 2026-12-13。服务端代码见 `35e615f`，管理台代码见 `788ed78`。使用本地模拟模型与临时数据，未调用付费模型。
+本机验证日期为 2026-12-12 至 2026-12-13。服务端代码见 `e358966`，管理台代码见 `11cd1c1`。使用本地模拟模型与临时数据，未调用付费模型。
 
 ## 全量回归
 
@@ -40,7 +40,7 @@
 
 ## 复现
 
-在仓库根目录使用 JDK 21、Maven 3.9、Linux 容器模式的 Docker Desktop、Node.js 24、Python 3.10 或更高版本及 Edge。先按 [README](../../README.md#本地验证) 准备三个临时环境变量。Maven 会生成演示所需的网关与 mock JAR。
+在仓库根目录使用 JDK 21、Maven 3.9、Linux 容器模式的 Docker Desktop、Node.js 24、Python 3.10 或更高版本及 Edge。先按 [README_ZH](../../README_ZH.md#本地验证) 准备三个临时环境变量。Maven 会生成演示所需的网关与 mock JAR。
 
 ```powershell
 mvn -B -ntp verify

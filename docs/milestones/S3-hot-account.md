@@ -58,7 +58,7 @@ python -u loadtest/run.py --k6 $k6Binary --departments 1 --users-per-dept 1 --de
 
 ## 同场景压测结果与慢路径代价分析
 
-测试环境与 M8 一致：Windows 本机 AMD Ryzen 7 6800H（8 核 16 线程），Docker Engine 29.10.1（16 逻辑 CPU、7.89 GB 内存），MySQL 8 保持生产默认持久化参数（`innodb_flush_log_at_trx_commit=1`、`log_bin=ON`、`sync_binlog=1`），mock 延迟 200 毫秒，SSE 5 片 × 50 毫秒，单笔实扣 5 微元。运行代码见提交 `b7ec659`。
+测试环境与 M8 一致：Windows 本机 AMD Ryzen 7 6800H（8 核 16 线程），Docker Engine 29.10.1（16 逻辑 CPU、7.89 GB 内存），MySQL 8 保持生产默认持久化参数（`innodb_flush_log_at_trx_commit=1`、`log_bin=ON`、`sync_binlog=1`），mock 延迟 200 毫秒，SSE 5 片 × 50 毫秒，单笔实扣 5 微元。运行代码见提交 `619413c`。
 
 ### 表 1：同一场景（1 个部门、16 名同部门员工各自持 Key）拆分前后对比
 
