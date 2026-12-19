@@ -31,4 +31,26 @@ public class OpenAiErrors {
         output.write(json.writeValueAsBytes(body(error)));
         output.flush();
     }
+
+    public Map<String, Object> anthropicBody(GatewayException error) {
+        String type = switch (error.status()) {
+            case 401 -> "authentication_error";
+            case 403 -> "permission_error";
+            case 404 -> "not_found_error";
+            case 429 -> "rate_limit_error";
+            case 529, 503 -> "overloaded_error";
+            default -> error.status() >= 500 ? "api_error" : "invalid_request_error";
+        };
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("type", type);
+        detail.put("message", error.getMessage());
+        return Map.of("type", "error", "error", detail);
+    }
+
+    public void writeAnthropic(HttpServletResponse response, OutputStream output, GatewayException error) throws IOException {
+        response.setStatus(error.status());
+        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+        output.write(json.writeValueAsBytes(anthropicBody(error)));
+        output.flush();
+    }
 }

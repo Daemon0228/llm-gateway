@@ -56,21 +56,39 @@ public class SkKeyFilter extends OncePerRequestFilter {
             response.setHeader("X-Trace-Id", traceId);
         }
         response.setHeader("X-Request-Id", requestId);
+        boolean anthropic = "/v1/messages".equals(request.getServletPath());
+        String authHeader = request.getHeader("Authorization");
+        if (anthropic && (authHeader == null || authHeader.isBlank())) {
+            String apiKey = request.getHeader("x-api-key");
+            if (apiKey != null && !apiKey.isBlank()) {
+                authHeader = "Bearer " + apiKey.trim();
+            }
+        }
+        final String effectiveAuth = authHeader;
         try {
             TokenPrincipal principal = tracing.inChildSpan("gateway.auth", parentSpan,
-                    () -> authentication.authenticate(request.getHeader("Authorization")));
+                    () -> authentication.authenticate(effectiveAuth));
             request.setAttribute(PRINCIPAL, principal);
         } catch (GatewayException error) {
             recordRejectedCompletion(request, started, error.status());
-            errors.write(response, response.getOutputStream(), error);
+            writeError(response, error, anthropic);
             return;
         } catch (DataAccessException unavailable) {
             recordRejectedCompletion(request, started, 503);
-            errors.write(response, response.getOutputStream(),
-                    new GatewayException(503, "database_unavailable", "Authentication database is unavailable"));
+            writeError(response,
+                    new GatewayException(503, "database_unavailable", "Authentication database is unavailable"),
+                    anthropic);
             return;
         }
         chain.doFilter(request, response);
+    }
+
+    private void writeError(HttpServletResponse response, GatewayException error, boolean anthropic) throws IOException {
+        if (anthropic) {
+            errors.writeAnthropic(response, response.getOutputStream(), error);
+        } else {
+            errors.write(response, response.getOutputStream(), error);
+        }
     }
 
     private void recordRejectedCompletion(HttpServletRequest request, long started, int status) {

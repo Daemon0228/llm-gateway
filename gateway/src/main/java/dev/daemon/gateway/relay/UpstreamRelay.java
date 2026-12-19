@@ -21,10 +21,12 @@ import java.util.Set;
 final class UpstreamRelay {
     private final UpstreamClient upstream;
     private final ObjectMapper json;
+    private final AnthropicProtocolAdapter anthropic;
 
-    UpstreamRelay(UpstreamClient upstream, ObjectMapper json) {
+    UpstreamRelay(UpstreamClient upstream, ObjectMapper json, AnthropicProtocolAdapter anthropic) {
         this.upstream = upstream;
         this.json = json;
+        this.anthropic = anthropic;
     }
 
     void exchange(Channel channel, ChatRequest request, String requestId, String attemptId, Span attemptSpan,
@@ -45,7 +47,7 @@ final class UpstreamRelay {
             if (!type.equalsIgnoreCase("text/event-stream")) {
                 throw protocol("The upstream service did not return an SSE stream");
             }
-            stream(result.body(), usage, capture, target.output(), cancellation, attempt, target.response());
+            stream(result.body(), request, requestId, usage, capture, target, cancellation, attempt);
         } else {
             byte[] body = target.batch() ? result.body().readNBytes(1048577) : result.body().readAllBytes();
             if (target.batch() && body.length > 1048576) {
@@ -66,15 +68,21 @@ final class UpstreamRelay {
             usage.accept(envelope, false);
             capture.recordFirstTokenIfAbsent();
             capture.recordUsage(usage.prompt(), usage.completion(), usage.cached());
+            byte[] outgoing = target.anthropic()
+                    ? anthropic.fromOpenAiResponse(envelope, requestId, request.model(), usage)
+                    : body;
             target.json();
-            write(target.output(), body, cancellation);
+            write(target.output(), outgoing, cancellation);
         }
     }
 
-    private void stream(InputStream input, RequestUsage usage, AttemptCapture capture, OutputStream output,
-                        RelayCancellation cancellation, RelayCancellation.Attempt attempt,
-                        HttpServletResponse response) throws IOException {
+    private void stream(InputStream input, ChatRequest request, String requestId, RequestUsage usage,
+                        AttemptCapture capture, RelayTarget target, RelayCancellation cancellation,
+                        RelayCancellation.Attempt attempt) throws IOException {
         var reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8));
+        var sseTranslator = target.anthropic() ? anthropic.newSseTranslator(requestId, request.model()) : null;
+        OutputStream output = target.output();
+        HttpServletResponse response = target.response();
         String line;
         while ((line = reader.readLine()) != null) {
             boolean done = false;
@@ -109,8 +117,22 @@ final class UpstreamRelay {
                 }
                 capture.recordUsage(usage.prompt(), usage.completion(), usage.cached());
             }
-            write(output, (line + (done ? "\n\n" : "\n")).getBytes(StandardCharsets.UTF_8), cancellation);
-            if (done) { return; }
+            if (sseTranslator != null) {
+                if (chunk != null) {
+                    for (byte[] event : sseTranslator.onChunk(chunk)) {
+                        write(output, event, cancellation);
+                    }
+                }
+                if (done) {
+                    for (byte[] event : sseTranslator.onDone(usage)) {
+                        write(output, event, cancellation);
+                    }
+                    return;
+                }
+            } else {
+                write(output, (line + (done ? "\n\n" : "\n")).getBytes(StandardCharsets.UTF_8), cancellation);
+                if (done) { return; }
+            }
         }
         throw new IOException("Upstream stream ended without a completion marker");
     }

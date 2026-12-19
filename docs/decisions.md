@@ -348,3 +348,14 @@ WHERE id=:id AND status='RUNNING' AND lease_owner=:me AND lease_until>=NOW(3);
 1. **正常滚动停机（Graceful Shutdown）**：Nginx 摘除节点流量后网关执行 `server.shutdown=graceful`，在途普通/流式请求平滑完成、不丢单。
 2. **进程强制终止（Hard Kill）**：在途连接必然中断，验收新请求快速切至健康节点且未决预扣账单由超时扫表幂等恢复，零超扣零悬挂。
 3. **SSE 中途断流**：首包已写出后严禁切换渠道重试，按已收内容估算或释放，账务与 `upstream_attempts(STREAM_ABORTED)` 精确一致。
+
+## ADR-27 入站 Anthropic Messages 协议（`/v1/messages`）适配与 SSE 状态机
+
+为优先支持 Anthropic SDK、Claude Code 等客户端接入网关并用现有 OpenAI 兼容上游跑通真实异构转换，本阶段先开放**入站** `POST /v1/messages`，完整复用既有鉴权、限流、三级分片计费、熔断重试、两阶段 `upstream_attempts` 与 OTel 链路追踪：
+
+- **鉴权与错误契约**：`/v1/messages` 兼容标准 Anthropic `x-api-key` 请求头与 `Authorization: Bearer`，所有 400/401/402/403/429/5xx 拒绝响应按 Anthropic `{"type":"error","error":{"type":"...","message":"..."}}` 格式返回，不影响 `/v1/chat/completions` 的 OpenAI 错误格式。
+- **请求翻译（Anthropic → OpenAI）**：支持字符串与块数组形式的 `system` 提示词；支持 `assistant` 文本与 `tool_use` 块映射为 `tool_calls`；将 `user` 消息内嵌的 `tool_result` 块拆为独立 `role="tool"` 消息；映射 `tools`、`tool_choice`（`auto`/`any`/`none`/`tool`）与 `stop_sequences`。
+- **响应与流式 SSE 状态机（OpenAI → Anthropic）**：
+  - 非流式将 `choices[0].message` 的文本与 `tool_calls` 转为 Anthropic `content` 块数组，映射 `stop_reason`（`stop→end_turn`、`length→max_tokens`、`tool_calls→tool_use`），`usage` 映射 `input_tokens = max(0, prompt - cached)`、`cache_read_input_tokens = cached`、`output_tokens = completion`；计费层仍按原始总 prompt / cached / completion 统一核算，不产生双套口径。
+  - 流式通过确定性状态机将 OpenAI chunk 序列翻译为 `message_start → content_block_start → content_block_delta (text_delta / input_json_delta) → content_block_stop → message_delta → message_stop`，自动处理文本与多个 `tool_use` 块切换及尾部 `usage` 聚合。
+- **边界说明**：当前版本聚焦文本、多轮 Tool Calling 与 Prompt Cache 计费字段，暂不转换 Anthropic 专有多模态二进制图像块与扩展思考签名块；待入站模型经真实流量打磨稳定后再视需要扩展出站 Anthropic 渠道。

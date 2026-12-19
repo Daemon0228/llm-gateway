@@ -83,14 +83,25 @@ public class RelayService {
 
     void forward(TokenPrincipal principal, ChatRequest request, String requestId, long started,
                  RelayCancellation cancellation, HttpServletResponse response, OutputStream output) {
-        forward(principal, request, requestId, started, tracing.currentSpan(), cancellation, response, output);
+        forward(principal, request, requestId, started, tracing.currentSpan(), InboundProtocol.OPENAI,
+                cancellation, response, output);
     }
 
     void forward(TokenPrincipal principal, ChatRequest request, String requestId, long started, Span parentSpan,
                  RelayCancellation cancellation, HttpServletResponse response, OutputStream output) {
+        forward(principal, request, requestId, started, parentSpan, InboundProtocol.OPENAI,
+                cancellation, response, output);
+    }
+
+    void forward(TokenPrincipal principal, ChatRequest request, String requestId, long started, Span parentSpan,
+                 InboundProtocol inboundProtocol, RelayCancellation cancellation,
+                 HttpServletResponse response, OutputStream output) {
         var usage = new RequestUsage(started);
         LocalDateTime createdAt = LocalDateTime.now(clock).minusNanos(System.nanoTime() - started);
         String traceId = tracing.traceIdOf(parentSpan);
+        if (parentSpan != null) {
+            parentSpan.tag("inbound.protocol", inboundProtocol.name().toLowerCase());
+        }
         var progress = new Progress();
         int status = 200;
         String errorType = null;
@@ -111,24 +122,25 @@ public class RelayService {
             reserveWithSpan(requestId, principal, request.model(), quote.pre(), parentSpan);
             reservation = quote;
             relay(principal, request, requestId, traceId, parentSpan, quote, cancellation,
-                    new RelayTarget(response, output), usage, progress);
+                    new RelayTarget(response, output, inboundProtocol), usage, progress);
         } catch (GatewayException failure) {
             status = failure.status();
             errorType = failure.code().equals("channel_key_unavailable") ? "channel_key_error" : failure.code();
             if (failure instanceof UpstreamRelay.Rejected rejected && rejected.retryAfter() != null) {
                 response.setHeader("Retry-After", rejected.retryAfter());
             }
-            respondIfPossible(response, output, failure, cancellation);
+            respondIfPossible(response, output, failure, cancellation, inboundProtocol);
         } catch (DataAccessException | TransactionException unavailable) {
             status = 503;
             errorType = "database_unavailable";
-            respondIfPossible(response, output, new GatewayException(status, errorType, "Database is unavailable"), cancellation);
+            respondIfPossible(response, output, new GatewayException(status, errorType, "Database is unavailable"),
+                    cancellation, inboundProtocol);
         } catch (InterruptedException failure) {
             interrupted = true;
             var error = ioFailure(cancellation, null, failure);
             status = error.status();
             errorType = error.code();
-            respondIfPossible(response, output, error, cancellation);
+            respondIfPossible(response, output, error, cancellation, inboundProtocol);
         } finally {
             cancellation.close();
             var completion = new Completion(status, errorType, reservation);
@@ -458,10 +470,15 @@ public class RelayService {
     }
 
     private void respondIfPossible(HttpServletResponse response, OutputStream output, GatewayException failure,
-                                  RelayCancellation cancellation) {
+                                  RelayCancellation cancellation, InboundProtocol protocol) {
         if (!response.isCommitted() && !"client_abort".equals(cancellation.reason())) {
-            try { errors.write(response, output, failure); }
-            catch (IOException disconnected) { cancellation.cancel("client_abort"); }
+            try {
+                if (protocol == InboundProtocol.ANTHROPIC) {
+                    errors.writeAnthropic(response, output, failure);
+                } else {
+                    errors.write(response, output, failure);
+                }
+            } catch (IOException disconnected) { cancellation.cancel("client_abort"); }
         }
     }
 }
