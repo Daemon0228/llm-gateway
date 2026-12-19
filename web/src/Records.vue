@@ -121,10 +121,10 @@ onMounted(() => load())
             <th>发生时间 / 请求 ID</th>
             <th>模型与渠道</th>
             <th>状态</th>
-            <th>输入 / 输出 Token</th>
-            <th>实扣费用</th>
+            <th>Token (入/出)</th>
+            <th>费用</th>
             <th>耗时</th>
-            <th>账务追溯</th>
+            <th>追溯</th>
           </tr>
         </thead>
         <tbody>
@@ -132,7 +132,7 @@ onMounted(() => load())
             <tr>
               <td>
                 {{ time(row.createdAt) }}
-                <small class="mono">{{ row.requestId }}</small>
+                <small class="mono" style="max-width: 11.5rem; overflow: hidden; text-overflow: ellipsis;" :title="row.requestId">{{ row.requestId }}</small>
               </td>
               <td>
                 <strong>{{ row.model }}</strong>
@@ -145,17 +145,19 @@ onMounted(() => load())
               <td>{{ row.promptTokens.toLocaleString() }} / {{ row.completionTokens.toLocaleString() }}</td>
               <td><strong>{{ cents(row.cost) }}</strong></td>
               <td>{{ row.latencyMs.toLocaleString() }} ms</td>
-              <td>
-                <button class="text-button" @click="$emit('openLedger', row.requestId)">查看流水</button>
-                <button class="text-button" style="margin-left: 0.5rem;" @click="toggleAttempts(row.requestId)">
-                  {{ expandedAttempts[row.requestId] ? '收起尝试' : '上游尝试' }}
-                </button>
-                <a v-if="row.traceId" :href="traceUrl(row.traceId)" target="_blank" rel="noopener noreferrer"
-                   class="text-button" style="margin-left: 0.5rem;">查看 Trace</a>
+              <td style="white-space: normal;">
+                <div style="display: flex; flex-wrap: wrap; gap: 0.25rem 0.45rem; align-items: center;">
+                  <button class="text-button" style="padding: 2px 6px;" @click="$emit('openLedger', row.requestId)">流水</button>
+                  <button class="text-button" style="padding: 2px 6px;" @click="toggleAttempts(row.requestId)">
+                    {{ expandedAttempts[row.requestId] ? '收起尝试' : '上游尝试' }}
+                  </button>
+                  <a v-if="row.traceId" :href="traceUrl(row.traceId)" target="_blank" rel="noopener noreferrer"
+                     class="text-button" style="padding: 2px 6px; text-decoration: none; display: inline-flex; align-items: center;">查看 Trace</a>
+                </div>
               </td>
             </tr>
             <tr v-if="expandedAttempts[row.requestId]">
-              <td colspan="7" style="background: rgba(128,128,128,0.06); padding: 0.6rem 0.9rem;">
+              <td colspan="7" style="white-space: normal; background: rgba(128,128,128,0.06); padding: 0.6rem 0.9rem;">
                 <span v-if="expandedAttempts[row.requestId] === 'loading'" class="muted">正在加载上游尝试记录…</span>
                 <span v-else-if="expandedAttempts[row.requestId] === 'error'" class="feedback error">加载上游尝试记录失败。</span>
                 <span v-else-if="(expandedAttempts[row.requestId] as Attempt[]).length === 0" class="muted">该请求未产生上游外呼（在鉴权、限流或预扣阶段已结束）。</span>

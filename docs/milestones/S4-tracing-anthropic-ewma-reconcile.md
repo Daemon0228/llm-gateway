@@ -39,3 +39,12 @@ export ANTHROPIC_API_KEY=sk-<your-gateway-key>
 ```
 
 每笔真实调用都会在 `upstream_attempts` 留下完整上游请求 ID 与耗时，在 Grafana（`http://127.0.0.1:13000`）同时可查 Prometheus 指标与 Tempo 链路瀑布图，日终可导出真实供应商账单 CSV 调 `/api/admin/reconcile/supplier/import` 进行核对。
+
+## 真实流量端到端与可视化实测
+
+在本地全栈容器（Gateway + Vue 管理台 + Prometheus + Tempo + Grafana）接入真实 OpenAI 兼容上游后，完成 9 笔真实请求验证（含 OpenAI 非流式/流式多轮对话、Anthropic `/v1/messages` 非流式/流式与多轮 `tool_use → tool_result` 闭环），全部返回 HTTP 200，三级 8 分片账户余额与流水零差额，并完成真实日账单 CSV 导入（自动识别 `COST_MISMATCH`、`MISSING_LOCAL_ATTEMPT`、`UNBILLED_LOCAL_SUCCESS` 3 类差异并审计核销归零）。
+
+<p>
+  <img src="assets/s4-console-logs-attempts.png" alt="Vue 3 管理台调用日志、内联上游尝试明细与一键跳转 Trace" width="49%" />
+  <img src="assets/s4-tempo-trace-waterfall.png" alt="Grafana Tempo 真实请求全链路瀑布图（auth、ratelimit、reserve、attempt、settle）" width="49%" />
+</p>
