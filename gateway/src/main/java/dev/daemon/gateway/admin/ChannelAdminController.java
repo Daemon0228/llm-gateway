@@ -109,7 +109,7 @@ public class ChannelAdminController {
         long start = System.nanoTime();
         try {
             var response = upstream.open(channel, ChatRequest.parse(body),
-                    java.util.UUID.randomUUID().toString().replace("-", ""), Duration.ofSeconds(5));
+                    java.util.UUID.randomUUID().toString().replace("-", ""), Duration.ofSeconds(15));
             try (var stream = response.body()) {
                 return new Probe(response.statusCode() == 200, response.statusCode(), elapsed(start));
             }

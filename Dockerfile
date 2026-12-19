@@ -6,7 +6,7 @@ COPY mock-upstream/pom.xml mock-upstream/pom.xml
 COPY gateway/src gateway/src
 COPY mock-upstream/src mock-upstream/src
 ARG MODULE=gateway
-RUN --mount=type=cache,target=/root/.m2,sharing=locked mvn -B -ntp -pl ${MODULE} -am package -Dmaven.test.skip=true
+RUN --mount=type=cache,target=/root/.m2,sharing=locked mvn -B -ntp -Daether.connector.http.retryHandler.count=5 -Dmaven.wagon.http.retryHandler.count=5 -pl ${MODULE} -am package -Dmaven.test.skip=true
 
 FROM eclipse-temurin:21-jre-jammy
 WORKDIR /app

@@ -33,7 +33,10 @@ jobs:
       - name: Prepare local Compose credentials
         run: java deploy/PrepareEnvironment.java
       - name: Start Compose stack
-        run: docker compose up --build --detach
+        run: |
+          docker compose build gateway
+          docker compose build mock-upstream
+          docker compose up --detach --no-build
       - name: Exercise Compose services
         run: mvn -B -ntp -pl gateway -am test-compile failsafe:integration-test failsafe:verify -Dit.test=ComposeSmokeCheck -Dfailsafe.failIfNoSpecifiedTests=false
       - name: Stop Compose stack
