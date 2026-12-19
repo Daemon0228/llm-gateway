@@ -62,7 +62,9 @@ public class MockCompletionController {
                     "role", "assistant", "content", IntStream.range(0, settings.streamChunks())
                             .mapToObj(index -> PIECES.get(index % PIECES.size())).collect(Collectors.joining())), "finish_reason", "stop")));
             if (!settings.omitUsage()) { response.put("usage", usage()); }
-            return jsonResponse(200, response);
+            return ResponseEntity.status(200).contentType(MediaType.APPLICATION_JSON)
+                    .header("X-Request-Id", id)
+                    .body(output -> output.write(json.writeValueAsBytes(response)));
         }
 
         boolean includeUsage = request.path("stream_options").path("include_usage").asBoolean(false);
@@ -101,6 +103,7 @@ public class MockCompletionController {
             }
         };
         return ResponseEntity.ok().contentType(MediaType.TEXT_EVENT_STREAM)
+                .header("X-Request-Id", id)
                 .header("X-Accel-Buffering", "no").body(stream);
     }
 

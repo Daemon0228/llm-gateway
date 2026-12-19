@@ -5,6 +5,7 @@ import dev.daemon.gateway.mapper.ReportingMapper;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -32,6 +33,14 @@ public class ReportingController {
         int size = PageCursor.limit(limit);
         return PageCursor.page(reports.logs(caller.userId(), filter(requestId), after.time(), after.id(), size + 1),
                 size, row -> new PageCursor(row.createdAt(), row.id()));
+    }
+
+    @GetMapping("/api/logs/{requestId}/attempts")
+    public List<ReportingMapper.Attempt> attempts(@AuthenticationPrincipal AdminPrincipal caller,
+            @PathVariable String requestId) {
+        String id = filter(requestId);
+        if (id == null) { throw AdminInput.invalid("Invalid request ID"); }
+        return reports.attempts(caller.userId(), id);
     }
 
     @GetMapping("/api/ledger")

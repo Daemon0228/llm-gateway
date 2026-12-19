@@ -95,7 +95,7 @@ public class TokenAdminController {
             }
             return mapper.owned(caller.userId(), current.id());
         });
-        cache.evict(result.keyHash());
+        cache.evict(result.keyHash(), result.authVersion());
         return result;
     }
 

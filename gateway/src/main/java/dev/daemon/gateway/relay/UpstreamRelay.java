@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.daemon.gateway.config.GatewayException;
+import io.micrometer.tracing.Span;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.stereotype.Component;
 
@@ -26,13 +27,14 @@ final class UpstreamRelay {
         this.json = json;
     }
 
-    void exchange(Channel channel, ChatRequest request, String requestId, Duration timeout,
-                  RelayCancellation cancellation, RelayCancellation.Attempt attempt,
-                  RelayTarget target, RequestUsage usage)
+    void exchange(Channel channel, ChatRequest request, String requestId, String attemptId, Span attemptSpan,
+                  Duration timeout, RelayCancellation cancellation, RelayCancellation.Attempt attempt,
+                  RelayTarget target, RequestUsage usage, AttemptCapture capture)
             throws IOException, InterruptedException {
-        var result = upstream.open(channel, request, requestId, timeout);
+        var result = upstream.open(channel, request, requestId, attemptId, attemptSpan, timeout);
         attempt.attach(result.body());
         int status = result.statusCode();
+        capture.recordResponseHeaders(status, result.headers());
         if (status != 200) {
             String retryAfter = status == 429 ? result.headers().firstValue("Retry-After")
                     .filter(value -> value.matches("[0-9]+")).orElse("1") : null;
@@ -43,7 +45,7 @@ final class UpstreamRelay {
             if (!type.equalsIgnoreCase("text/event-stream")) {
                 throw protocol("The upstream service did not return an SSE stream");
             }
-            stream(result.body(), usage, target.output(), cancellation, attempt, target.response());
+            stream(result.body(), usage, capture, target.output(), cancellation, attempt, target.response());
         } else {
             byte[] body = target.batch() ? result.body().readNBytes(1048577) : result.body().readAllBytes();
             if (target.batch() && body.length > 1048576) {
@@ -58,16 +60,20 @@ final class UpstreamRelay {
             if (envelope == null || !envelope.path("choices").isArray()) {
                 throw protocol("The upstream service returned an invalid response");
             }
+            capture.recordBodyIdIfAbsent(envelope);
             // 只有取得下游写入资格的响应才能进入账单用量。
             attempt.beginWriting();
             usage.accept(envelope, false);
+            capture.recordFirstTokenIfAbsent();
+            capture.recordUsage(usage.prompt(), usage.completion(), usage.cached());
             target.json();
             write(target.output(), body, cancellation);
         }
     }
 
-    private void stream(InputStream input, RequestUsage usage, OutputStream output, RelayCancellation cancellation,
-                        RelayCancellation.Attempt attempt, HttpServletResponse response) throws IOException {
+    private void stream(InputStream input, RequestUsage usage, AttemptCapture capture, OutputStream output,
+                        RelayCancellation cancellation, RelayCancellation.Attempt attempt,
+                        HttpServletResponse response) throws IOException {
         var reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8));
         String line;
         while ((line = reader.readLine()) != null) {
@@ -94,7 +100,15 @@ final class UpstreamRelay {
                 response.setHeader("X-Accel-Buffering", "no");
                 response.setHeader("Cache-Control", "no-cache");
             }
-            if (chunk != null) { usage.accept(chunk, true); }
+            if (chunk != null) {
+                capture.recordBodyIdIfAbsent(chunk);
+                boolean hadOutput = usage.hasOutput();
+                usage.accept(chunk, true);
+                if (!hadOutput && usage.hasOutput()) {
+                    capture.recordFirstTokenIfAbsent();
+                }
+                capture.recordUsage(usage.prompt(), usage.completion(), usage.cached());
+            }
             write(output, (line + (done ? "\n\n" : "\n")).getBytes(StandardCharsets.UTF_8), cancellation);
             if (done) { return; }
         }

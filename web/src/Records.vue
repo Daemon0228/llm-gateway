@@ -1,17 +1,39 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { api, cents, signedCents, time, useTask, type Call, type Ledger, type Money, type Page } from './api'
+import { computed, onMounted, reactive, ref } from 'vue'
+import { api, cents, signedCents, time, traceUrl, useTask, type Attempt, type Call, type Ledger, type Money, type Page } from './api'
 
 const props = defineProps<{ mode: 'logs' | 'ledger'; initialId: string }>()
 defineEmits<{ openLedger: [id: string] }>()
 const requestId = ref(props.initialId), calls = ref<Call[]>([]), entries = ref<Ledger[]>([])
 const cursor = ref<string | null>(null)
 const appliedId = ref(props.initialId)
+const expandedAttempts = reactive<Record<string, Attempt[] | 'loading' | 'error'>>({})
 const { busy, error, run } = useTask()
 
 const ledger = computed(() => props.mode === 'ledger')
 const owner: Record<number, string> = { 1: '部门', 2: '个人', 3: 'Key' }
 const kinds: Record<string, string> = { ALLOCATE: '分配', ADJUST: '调整', REBALANCE: '分片归集', RESERVE: '预扣', SETTLE: '结算', RELEASE: '释放' }
+const attemptLabels: Record<string, string> = {
+  DISPATCHING: '外呼中',
+  SUCCEEDED: '成功',
+  RETRYABLE_ERROR: '可重试错误',
+  CLIENT_ERROR: '客户端拒绝',
+  STREAM_ABORTED: '流式中断',
+  UNKNOWN_OUTCOME: '结果未知(待核)',
+}
+
+async function toggleAttempts(id: string) {
+  if (expandedAttempts[id] !== undefined) {
+    delete expandedAttempts[id]
+    return
+  }
+  expandedAttempts[id] = 'loading'
+  try {
+    expandedAttempts[id] = await api<Attempt[]>(`/api/logs/${id}/attempts`)
+  } catch {
+    expandedAttempts[id] = 'error'
+  }
+}
 
 function deltaClass(value: Money) {
   try {
@@ -106,24 +128,56 @@ onMounted(() => load())
           </tr>
         </thead>
         <tbody>
-          <tr v-for="row in calls" :key="row.id">
-            <td>
-              {{ time(row.createdAt) }}
-              <small class="mono">{{ row.requestId }}</small>
-            </td>
-            <td>
-              <strong>{{ row.model }}</strong>
-              <small>渠道 {{ row.channelId ?? '-' }} · 重试 {{ row.retryCount }}</small>
-            </td>
-            <td>
-              <span class="status-pill" :class="row.statusCode < 400 ? 'healthy' : 'inactive'">{{ row.statusCode }}</span>
-              <small v-if="row.errorType">{{ row.errorType }}</small>
-            </td>
-            <td>{{ row.promptTokens.toLocaleString() }} / {{ row.completionTokens.toLocaleString() }}</td>
-            <td><strong>{{ cents(row.cost) }}</strong></td>
-            <td>{{ row.latencyMs.toLocaleString() }} ms</td>
-            <td><button class="text-button" @click="$emit('openLedger', row.requestId)">查看流水</button></td>
-          </tr>
+          <template v-for="row in calls" :key="row.id">
+            <tr>
+              <td>
+                {{ time(row.createdAt) }}
+                <small class="mono">{{ row.requestId }}</small>
+              </td>
+              <td>
+                <strong>{{ row.model }}</strong>
+                <small>渠道 {{ row.channelId ?? '-' }} · 重试 {{ row.retryCount }}</small>
+              </td>
+              <td>
+                <span class="status-pill" :class="row.statusCode < 400 ? 'healthy' : 'inactive'">{{ row.statusCode }}</span>
+                <small v-if="row.errorType">{{ row.errorType }}</small>
+              </td>
+              <td>{{ row.promptTokens.toLocaleString() }} / {{ row.completionTokens.toLocaleString() }}</td>
+              <td><strong>{{ cents(row.cost) }}</strong></td>
+              <td>{{ row.latencyMs.toLocaleString() }} ms</td>
+              <td>
+                <button class="text-button" @click="$emit('openLedger', row.requestId)">查看流水</button>
+                <button class="text-button" style="margin-left: 0.5rem;" @click="toggleAttempts(row.requestId)">
+                  {{ expandedAttempts[row.requestId] ? '收起尝试' : '上游尝试' }}
+                </button>
+                <a v-if="row.traceId" :href="traceUrl(row.traceId)" target="_blank" rel="noopener noreferrer"
+                   class="text-button" style="margin-left: 0.5rem;">查看 Trace</a>
+              </td>
+            </tr>
+            <tr v-if="expandedAttempts[row.requestId]">
+              <td colspan="7" style="background: rgba(128,128,128,0.06); padding: 0.6rem 0.9rem;">
+                <span v-if="expandedAttempts[row.requestId] === 'loading'" class="muted">正在加载上游尝试记录…</span>
+                <span v-else-if="expandedAttempts[row.requestId] === 'error'" class="feedback error">加载上游尝试记录失败。</span>
+                <span v-else-if="(expandedAttempts[row.requestId] as Attempt[]).length === 0" class="muted">该请求未产生上游外呼（在鉴权、限流或预扣阶段已结束）。</span>
+                <div v-else style="display: grid; gap: 0.35rem; font-size: 0.85rem;">
+                  <div v-for="att in (expandedAttempts[row.requestId] as Attempt[])" :key="att.attemptId"
+                       style="display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center;">
+                    <strong class="mono">#{{ att.attemptNo }}</strong>
+                    <span>渠道 {{ att.channelId }}</span>
+                    <span class="status-pill" :class="att.status === 'SUCCEEDED' ? 'healthy' : 'inactive'">
+                      {{ attemptLabels[att.status] ?? att.status }}
+                    </span>
+                    <span v-if="att.httpStatus">HTTP {{ att.httpStatus }}</span>
+                    <span v-if="att.errorType" class="muted">{{ att.errorType }}</span>
+                    <span v-if="att.upstreamRequestId" class="mono muted">上游 ID: {{ att.upstreamRequestId }}</span>
+                    <span>{{ att.latencyMs != null ? att.latencyMs + ' ms' : '-' }}</span>
+                    <span v-if="att.ttftMs != null" class="muted">TTFT {{ att.ttftMs }} ms</span>
+                    <span>Token {{ att.promptTokens }}/{{ att.completionTokens }}</span>
+                  </div>
+                </div>
+              </td>
+            </tr>
+          </template>
         </tbody>
       </table>
 

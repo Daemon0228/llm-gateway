@@ -453,12 +453,16 @@ class BatchAndFaultIT extends GatewayFixtures {
                     .POST(HttpRequest.BodyPublishers.ofString(chat)).build();
             http.sendAsync(chatCall, HttpResponse.BodyHandlers.discarding());
             await().atMost(Duration.ofSeconds(15)).until(() ->
-                    count("SELECT COUNT(*) FROM billing_records WHERE user_id=? AND status=1", user.user()) == 1);
+                    count("SELECT COUNT(*) FROM billing_records WHERE user_id=? AND status=1", user.user()) == 1
+                 && count("SELECT COUNT(*) FROM upstream_attempts a JOIN billing_records b ON a.request_id=b.request_id "
+                        + "WHERE b.user_id=? AND a.status='DISPATCHING'", user.user()) == 1);
         } finally {
             child.destroyForcibly();
             child.waitFor(10, TimeUnit.SECONDS);
             delay.remove();
         }
+        assertEquals(1, count("SELECT COUNT(*) FROM upstream_attempts a JOIN billing_records b ON a.request_id=b.request_id "
+                + "WHERE b.user_id=? AND a.status='DISPATCHING'", user.user()));
         assertEquals(1, jdbc.update("UPDATE billing_records SET created_at=NOW()-INTERVAL 11 MINUTE WHERE user_id=? AND status=1", user.user()));
         sweep.sweep();
         sweep.sweep();

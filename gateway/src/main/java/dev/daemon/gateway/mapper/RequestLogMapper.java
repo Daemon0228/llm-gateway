@@ -13,11 +13,11 @@ public interface RequestLogMapper {
     @Insert("""
             <script>
             INSERT INTO request_logs
-              (request_id,user_id,token_id,channel_id,model,is_stream,prompt_tokens,completion_tokens,cached_tokens,
+              (request_id,trace_id,user_id,token_id,channel_id,model,is_stream,prompt_tokens,completion_tokens,cached_tokens,
                cost,status_code,error_type,retry_count,ttft_ms,latency_ms,created_at)
             VALUES
             <foreach collection="records" item="row" separator=",">
-              (#{row.requestId},#{row.userId},#{row.tokenId},#{row.channelId},#{row.model},#{row.stream},
+              (#{row.requestId},#{row.traceId},#{row.userId},#{row.tokenId},#{row.channelId},#{row.model},#{row.stream},
                #{row.promptTokens},#{row.completionTokens},#{row.cachedTokens},#{row.cost},#{row.statusCode},
                #{row.errorType},#{row.retryCount},#{row.ttftMs},#{row.latencyMs},#{row.createdAt})
             </foreach>

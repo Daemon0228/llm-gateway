@@ -13,7 +13,7 @@ import java.util.List;
 public interface ReportingMapper {
     @Select("""
             <script>
-            SELECT id,request_id,token_id,channel_id,model,is_stream,prompt_tokens,completion_tokens,cached_tokens,
+            SELECT id,request_id,trace_id,token_id,channel_id,model,is_stream,prompt_tokens,completion_tokens,cached_tokens,
                    cost,status_code,error_type,retry_count,ttft_ms,latency_ms,created_at
               FROM request_logs
              WHERE user_id=#{user}
@@ -59,11 +59,32 @@ public interface ReportingMapper {
             """)
     List<Usage> usage(long user, LocalDateTime start, LocalDateTime end);
 
-    record Log(long id, String requestId, long tokenId, Long channelId, String model, boolean isStream,
+    @Select("""
+            SELECT a.attempt_id, a.request_id, a.trace_id, a.attempt_no, a.channel_id, a.model,
+                   a.protocol, a.is_stream, a.status, a.http_status, a.error_type,
+                   a.upstream_request_id, a.prompt_tokens, a.completion_tokens, a.cached_tokens,
+                   a.estimated_cost, a.ttft_ms, a.latency_ms, a.started_at, a.finished_at
+              FROM upstream_attempts a
+             WHERE a.request_id = #{requestId}
+               AND (
+                     EXISTS (SELECT 1 FROM billing_records b WHERE b.request_id = a.request_id AND b.user_id = #{user})
+                  OR EXISTS (SELECT 1 FROM request_logs r WHERE r.request_id = a.request_id AND r.user_id = #{user})
+               )
+             ORDER BY a.attempt_no ASC
+            """)
+    List<Attempt> attempts(long user, String requestId);
+
+    record Log(long id, String requestId, String traceId, long tokenId, Long channelId, String model, boolean isStream,
                int promptTokens, int completionTokens, int cachedTokens,
                @JsonSerialize(using=ToStringSerializer.class) long cost,
                int statusCode, String errorType, int retryCount, Integer ttftMs, int latencyMs,
                LocalDateTime createdAt) { }
+
+    record Attempt(String attemptId, String requestId, String traceId, int attemptNo, long channelId, String model,
+                   String protocol, boolean isStream, String status, Integer httpStatus, String errorType,
+                   String upstreamRequestId, int promptTokens, int completionTokens, int cachedTokens,
+                   @JsonSerialize(using=ToStringSerializer.class) long estimatedCost,
+                   Integer ttftMs, Integer latencyMs, LocalDateTime startedAt, LocalDateTime finishedAt) { }
 
     record Ledger(long id, long accountId, int ownerType, String requestId, String type,
                   @JsonSerialize(using=ToStringSerializer.class) long deltaAvailable,

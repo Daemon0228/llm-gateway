@@ -7,7 +7,8 @@ export interface Session { token: string; expiresIn: number; user: User }
 export const session = shallowRef<Session | null>(null)
 export interface Page<T> { items: T[]; nextCursor: string | null }
 export interface Usage { day: string; model: string; promptTokens: number; completionTokens: number; cachedTokens: number; calls: number; cost: Money }
-export interface Call { id: number; requestId: string; model: string; createdAt: string; statusCode: number; channelId: number | null; cost: Money; promptTokens: number; completionTokens: number; latencyMs: number; retryCount: number; errorType: string | null }
+export interface Call { id: number; requestId: string; traceId: string | null; model: string; createdAt: string; statusCode: number; channelId: number | null; cost: Money; promptTokens: number; completionTokens: number; latencyMs: number; retryCount: number; errorType: string | null }
+export interface Attempt { attemptId: string; requestId: string; traceId: string | null; attemptNo: number; channelId: number; model: string; protocol: string; isStream: boolean; status: string; httpStatus: number | null; errorType: string | null; upstreamRequestId: string | null; promptTokens: number; completionTokens: number; cachedTokens: number; estimatedCost: Money; ttftMs: number | null; latencyMs: number | null; startedAt: string; finishedAt: string | null }
 export interface Ledger { id: number; accountId: number; ownerType: number; requestId: string | null; type: string; deltaAvailable: Money; deltaFrozen: Money; balanceAfter: Money; operator: string | null; createdAt: string }
 export interface Key extends Partial<Account> { id: number; name: string; keyPrefix: string; rpmLimit: number; tpmLimit: number; models: string | null; status: number; expiresAt: string | null }
 export interface Ability { groupName: string; model: string; enabled: number }
@@ -81,3 +82,13 @@ export function previewMicro(raw: string) {
 export function time(value: string | null | undefined) { return value ? value.replace('T', ' ').slice(0, 19) : '-' }
 export function day() { return new Date().toISOString().slice(0, 10) }
 export function list(value: string) { return value.split(/[,，\n]/).map(s => s.trim()).filter(Boolean) }
+export function traceUrl(traceId: string) {
+  const base = ((import.meta.env.VITE_GRAFANA_URL as string | undefined) || 'http://127.0.0.1:13000').replace(/\/+$/, '')
+  const panes = JSON.stringify({
+    t: {
+      datasource: 'tempo',
+      queries: [{ refId: 'A', datasource: { type: 'tempo', uid: 'tempo' }, queryType: 'traceql', query: traceId }],
+    },
+  })
+  return `${base}/explore?schemaVersion=1&panes=${encodeURIComponent(panes)}`
+}

@@ -11,7 +11,7 @@ public interface TokenMapper {
                    d.account_id AS dept_account_id, u.account_id AS user_account_id,
                    t.account_id AS token_account_id, u.group_name, t.models, t.expires_at,
                    t.status AS token_status, u.status AS user_status, d.status AS dept_status,
-                   t.rpm_limit, t.tpm_limit
+                   t.rpm_limit, t.tpm_limit, t.auth_version
               FROM tokens t JOIN users u ON u.id = t.user_id JOIN departments d ON d.id = u.dept_id
             """;
 

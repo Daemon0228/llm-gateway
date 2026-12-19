@@ -12,7 +12,7 @@ import java.util.List;
 public interface TokenAdminMapper {
     String VIEW = """
             SELECT t.id, t.name, t.key_prefix, t.key_hash, t.account_id, t.rpm_limit, t.tpm_limit,
-                   t.models, t.expires_at, t.status, a.quota, a.frozen_quota, a.used_quota, a.version
+                   t.models, t.expires_at, t.status, t.auth_version, a.quota, a.frozen_quota, a.used_quota, a.version
               FROM tokens t LEFT JOIN quota_accounts a ON a.id=t.account_id
             """;
 
@@ -34,7 +34,7 @@ public interface TokenAdminMapper {
 
     @Update("""
             UPDATE tokens SET name=#{name}, rpm_limit=#{rpm}, tpm_limit=#{tpm},
-                models=#{models}, expires_at=#{expiry}, status=#{status}
+                models=#{models}, expires_at=#{expiry}, status=#{status}, auth_version=auth_version+1
             WHERE id=#{id} AND user_id=#{user}
             """)
     void update(long user, long id, String name, int rpm, int tpm, String models, LocalDateTime expiry, int status);
@@ -54,6 +54,7 @@ public interface TokenAdminMapper {
 
     record View(long id, String name, String keyPrefix, @JsonIgnore String keyHash, Long accountId,
                 int rpmLimit, int tpmLimit, String models, LocalDateTime expiresAt, int status,
+                @JsonIgnore long authVersion,
                 @JsonSerialize(using=ToStringSerializer.class) Long quota,
                 @JsonSerialize(using=ToStringSerializer.class) Long frozenQuota,
                 @JsonSerialize(using=ToStringSerializer.class) Long usedQuota, Integer version) { }

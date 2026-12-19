@@ -78,5 +78,10 @@ management:
   endpoint:
     health:
       show-details: never
+  tracing:
+    enabled: ${TRACING_ENABLED:true}
+    sampling:
+      probability: ${TRACING_SAMPLE_RATE:1.0}
+  # 需要导出 OTLP 链路到 Tempo/Jaeger 时设置环境变量 MANAGEMENT_OTLP_TRACING_ENDPOINT=http://tempo:4318/v1/traces 即可自动激活。
 springdoc:
   paths-to-match: ["/api/**", "/v1/batches", "/v1/batches/**"]

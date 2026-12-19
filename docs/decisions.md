@@ -310,3 +310,41 @@ WHERE id=:id AND status='RUNNING' AND lease_owner=:me AND lease_until>=NOW(3);
 成功项不可变，因此上次成功数等于当前值时允许省略回复。首次访问或切换批次必须取完整结果。冻结、退款和失败会在成功数未变时发生，任何轮询都要读取最新账务。实扣只计已结算账单，冻结只计未结账单。合计用 BigInteger 避免多项相加溢出，金额以微元字符串输出。页面不会自动重提已结束的请求。
 
 该接口每次最多读取 100 项。若以后要允许修改成功回复，需改用内容版本号再复用缓存。
+
+## ADR-26 上游尝试两阶段同步记录、Micrometer Tracing 链路追踪与版本化鉴权缓存
+
+### 1. 上游尝试记录（`upstream_attempts`）与两阶段同步写入
+
+`RequestLogWriter` 为保护高并发吞吐允许队列满丢弃、关机丢弃与写库失败不重试，适合非账务的调用明细，但**不能承载后续供应商成本对账所需的上游调用记录**。同时，用户逻辑账单（`billing_records`，按 `request_id` 1:1 维护）与真实上游调用（同一 `request_id` 可能重试多个渠道，产生多次上游费用）必须解耦：
+
+- Flyway V5 新增 `upstream_attempts` 表，主键 `attempt_id`（`CHAR(32)`），关联 `request_id`、`trace_id`、`attempt_no`、`channel_id`、`model`、`protocol`、`is_stream`、`status`、`http_status`、`error_type`、`upstream_request_id`、各 token 字段、`estimated_cost`、`ttft_ms`、`latency_ms`、`started_at`、`finished_at`。
+- 状态枚举：`DISPATCHING`、`SUCCEEDED`、`RETRYABLE_ERROR`、`CLIENT_ERROR`、`STREAM_ABORTED`、`UNKNOWN_OUTCOME`。
+- **两阶段同步持久化**：
+  1. 发起上游 HTTP 请求**之前**，同步执行单行 `INSERT`（状态 `DISPATCHING`）并向请求头透传 `X-Gateway-Attempt-Id` 与 W3C `traceparent`。由于每笔都是新主键行，不触碰 `quota_accounts` 热点行，不引入热点行锁争用；即使网关在已发上游请求后被强杀，库内仍保留 `DISPATCHING` 审计行供后续对账排查。
+  2. 上游响应结束、超时或断流后，在独立 `completionExecutor` 线程上同步 `UPDATE` 回填终态、`upstream_request_id`（优先读取上游响应头 `x-request-id` / `openai-request-id` / `anthropic-request-id` / `request-id`，缺失时回退响应 JSON `id`）、token 与耗时，避免 MVC 中断流式线程导致 JDBC 更新被取消。
+- 管理台开放 `GET /api/logs/{requestId}/attempts`，严格按登录用户 `user_id` 校验 `billing_records` 或 `request_logs` 归属后返回，禁止跨用户越权查看。
+
+### 2. 链路追踪（Micrometer Tracing + OpenTelemetry + Grafana Tempo）
+
+放弃在数据库自建 `request_spans` 表和前端自研瀑布图，直接复用 Spring Boot 3.5 的 Micrometer Tracing + OpenTelemetry 桥接：
+
+- 网关在关键阶段创建低基数业务 Span：`gateway.auth`、`gateway.ratelimit`、`gateway.quota.reserve`（标注 `shard.path=fast|slow`）、`gateway.upstream.attempt`（标注渠道、重试号、终态并向出站 HTTP 注入 `traceparent`）、`gateway.quota.settle` / `gateway.quota.release`。
+- 响应头统一返回 `X-Trace-Id`（32 位 W3C Trace ID），并随 `request_logs.trace_id` 与 `upstream_attempts.trace_id` 落库。管理台日志行直接展示 `trace_id` 及上游尝试展开详情，并提供跳转 Grafana Tempo Explore 的快捷入口。
+- 默认 `OTLP_EXPORT_ENABLED=false`（本地单测与容器集成测试仍生成真实 W3C Trace ID 与内存 Span，不产生连接本地 4318 端口的噪音错误）；`observability` Compose profile 启用 Tempo 容器并自动配置 Grafana Tempo 数据源，开启 OTLP HTTP 上报。
+
+### 3. 跨实例鉴权缓存防旧读回写竞态（`tokens.auth_version` + Redis Lua）
+
+现有 `TokenCache` 的 `ReentrantLock[] guards` 仅作用于单 JVM，双实例下存在经典 Cache-Aside 竞态：实例 A 读库拿到有效旧态 → 实例 B 禁用 Key 并删 Redis → 实例 A 将旧有效态回写进 Redis 续命 5 秒。
+
+- Flyway V5 为 `tokens` 增加单调递增列 `auth_version BIGINT NOT NULL DEFAULT 1`，`TokenAdminMapper.update` 同事务执行 `auth_version = auth_version + 1`。
+- 保持原有缓存值键 `auth:v2:token:<hash>`（JSON 格式与 5 秒 TTL 不变，兼容既有测试与语义），新增伴随版本围栏键 `auth:v2:ver:<hash>`（60 秒 TTL）：
+  - `evict(hash, newVersion)` 执行 Redis Lua 脚本：若 `newVersion >= currentVer`（或围栏不存在），原子设置 `ver = newVersion (EX 60)` 并 `DEL token`。
+  - `put(hash, principal)` 执行 Redis Lua 脚本：若 `ver` 存在且 `principal.authVersion < currentVer`，原子拒绝旧读回写并返回 `0`；否则写入 `token (EX 5)` 并推进 `ver`。
+- 既解决禁用竞态，也覆盖重新启用、改限额、改可用模型列表的乱序写回问题；若更新事务提交后节点崩溃导致 `evict` 未发出，仍由 5 秒 TTL 兜底限制窗口。
+
+### 4. 双实例三类退出场景独立验收
+
+严格区分三类退出场景的正确性边界，不混为一谈：
+1. **正常滚动停机（Graceful Shutdown）**：Nginx 摘除节点流量后网关执行 `server.shutdown=graceful`，在途普通/流式请求平滑完成、不丢单。
+2. **进程强制终止（Hard Kill）**：在途连接必然中断，验收新请求快速切至健康节点且未决预扣账单由超时扫表幂等恢复，零超扣零悬挂。
+3. **SSE 中途断流**：首包已写出后严禁切换渠道重试，按已收内容估算或释放，账务与 `upstream_attempts(STREAM_ABORTED)` 精确一致。
