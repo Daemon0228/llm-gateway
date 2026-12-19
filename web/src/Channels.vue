@@ -153,6 +153,9 @@ const state: Record<string, string> = { CLOSED: '正常', OPEN: '熔断中', HAL
               <span class="status-pill" :class="row.status !== 1 ? 'inactive' : row.circuitState === 'CLOSED' ? 'healthy' : 'attention'">
                 {{ row.status !== 1 ? '已停用' : state[row.circuitState] }}
               </span>
+              <small v-if="row.healthSamples > 0 && row.ewmaLatencyMs !== null" class="muted">
+                EWMA {{ row.ewmaLatencyMs }} ms · 错误 {{ ((row.ewmaErrorRate ?? 0) * 100).toFixed(1) }}% ({{ row.healthSamples }})
+              </small>
             </td>
             <td>
               <div class="row-actions">

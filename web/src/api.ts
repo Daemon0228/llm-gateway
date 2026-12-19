@@ -12,7 +12,7 @@ export interface Attempt { attemptId: string; requestId: string; traceId: string
 export interface Ledger { id: number; accountId: number; ownerType: number; requestId: string | null; type: string; deltaAvailable: Money; deltaFrozen: Money; balanceAfter: Money; operator: string | null; createdAt: string }
 export interface Key extends Partial<Account> { id: number; name: string; keyPrefix: string; rpmLimit: number; tpmLimit: number; models: string | null; status: number; expiresAt: string | null }
 export interface Ability { groupName: string; model: string; enabled: number }
-export interface Channel { id: number; name: string; type: string; baseUrl: string; priority: number; weight: number; status: number; circuitState: string; abilities: Ability[] }
+export interface Channel { id: number; name: string; type: string; baseUrl: string; priority: number; weight: number; status: number; circuitState: string; ewmaLatencyMs: number | null; ewmaErrorRate: number | null; healthSamples: number; abilities: Ability[] }
 export interface Price { model: string; inputPrice: Money; outputPrice: Money; cachedInputPrice: Money | null; updatedAt: string }
 
 export async function api<T>(path: string, method = 'GET', body?: unknown): Promise<T> {

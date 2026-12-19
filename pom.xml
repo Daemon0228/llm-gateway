@@ -30,6 +30,9 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-failsafe-plugin</artifactId>
+                <configuration>
+                    <argLine>-Xms128m -Xmx512m -XX:MaxMetaspaceSize=384m</argLine>
+                </configuration>
                 <executions>
                     <execution>
                         <goals>

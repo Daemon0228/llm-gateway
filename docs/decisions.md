@@ -359,3 +359,29 @@ WHERE id=:id AND status='RUNNING' AND lease_owner=:me AND lease_until>=NOW(3);
   - 非流式将 `choices[0].message` 的文本与 `tool_calls` 转为 Anthropic `content` 块数组，映射 `stop_reason`（`stop→end_turn`、`length→max_tokens`、`tool_calls→tool_use`），`usage` 映射 `input_tokens = max(0, prompt - cached)`、`cache_read_input_tokens = cached`、`output_tokens = completion`；计费层仍按原始总 prompt / cached / completion 统一核算，不产生双套口径。
   - 流式通过确定性状态机将 OpenAI chunk 序列翻译为 `message_start → content_block_start → content_block_delta (text_delta / input_json_delta) → content_block_stop → message_delta → message_stop`，自动处理文本与多个 `tool_use` 块切换及尾部 `usage` 聚合。
 - **边界说明**：当前版本聚焦文本、多轮 Tool Calling 与 Prompt Cache 计费字段，暂不转换 Anthropic 专有多模态二进制图像块与扩展思考签名块；待入站模型经真实流量打磨稳定后再视需要扩展出站 Anthropic 渠道。
+
+## ADR-28 EWMA 自适应延迟/错误率路由与供应商成本对账
+
+### 1. EWMA 自适应路由与慢渠道恢复机制
+
+静态加权路由在渠道“变慢但未达到超时熔断阈值”的亚健康场景下无法主动避让。本阶段在 `ChannelSelector` 同优先级档位内引入可切换策略（`gateway.routing.strategy=ewma|static`，默认 `ewma`）：
+
+- **每渠道健康追踪（`ChannelHealth`）**：在 `ReentrantLock` 保护下维护指数加权移动平均延迟 `ewmaLatencyMs` 与错误率 `ewmaErrorRate`（平滑因子 $\alpha = 0.25$）。失败调用按 $\max(\text{latencyMs}, 2000\text{ ms})$ 计入延迟惩罚并推进错误率。
+- **动态权重公式**：以同优先级健康候选中最低衰减延迟为基准 $L_{\text{base}}$，各渠道有效权重为：
+  $$w_{\text{eff}} = \max\left(w_{\text{static}} \cdot r_{\min},\; w_{\text{static}} \cdot \frac{L_{\text{base}}}{\max(1, L_{\text{decay}}) \cdot (1 + 4 \cdot E_{\text{decay}})}\right)$$
+- **防“饿死不恢复”双保险**：
+  1. **空闲时间衰减**：若渠道空闲 $\Delta t$ 秒，历史高延迟与错误率按 $e^{-\Delta t / T_{1/2}}$（默认半衰期 $T_{1/2} = 15\text{ s}$）向档位基准 $L_{\text{base}}$ 衰减；
+  2. **最小保底探针流量**：未熔断渠道的动态权重不低于静态权重的 $r_{\min} = 5\%$，持续获得小比例探测请求；一旦慢渠道恢复正常延迟，EWMA 迅速回落并自动重新承接流量。
+- **可观测与可对比**：`/api/admin/channels` 与 Vue 渠道页展示各渠道实时 `ewmaLatencyMs`、`ewmaErrorRate` 与样本数；通过切换 `strategy=static` 与 `strategy=ewma` 可在受控实验中对比静态权重、静态+熔断与 EWMA+熔断的 P50/P99、流量分布与恢复时间。
+
+### 2. 供应商成本对账与争议账单核销（`V6`）
+
+保持用户侧 1:1 账单表 `billing_records` 不受污染，在 `upstream_attempts` 之上新增 `supplier_bill_imports` 与 `supplier_reconcile_diffs`：
+
+- 管理员通过 `POST /api/admin/reconcile/supplier/import` 导入某渠道某业务日的供应商对账 CSV（`upstream_request_id,attempt_id,prompt_tokens,completion_tokens,cached_tokens,supplier_cost_micro`）。
+- 逐行优先按 `attempt_id`、其次按 `(channel_id, upstream_request_id)` 关联本地 `upstream_attempts`，区分四类差异：
+  - `UPSTREAM_BILLED_ON_UNKNOWN`：本地记录为 `UNKNOWN_OUTCOME` / `DISPATCHING` / `RETRYABLE_ERROR`（例如渠道 A 超时断联或网关强杀后用户未为该次尝试付费，或已切至渠道 B 成功），但供应商实际计费——精确量化平台隐性成本吸收；
+  - `COST_MISMATCH`：本地成功或半流结算记录的估算成本与供应商账单不一致；
+  - `MISSING_LOCAL_ATTEMPT`：供应商账单存在而本地无对应调用记录；
+  - `UNBILLED_LOCAL_SUCCESS`：本地 `SUCCEEDED` 有费调用未出现在完整日账单中。
+- `GET /api/admin/reconcile/supplier/summary` 聚合当日用户实收（`billing_records`）、上游估算成本、争议净损失与净毛利；`PATCH /api/admin/reconcile/supplier/diffs/{id}` 支持管理员按审计留痕标记 `RESOLVED` 或 `WRITTEN_OFF`。

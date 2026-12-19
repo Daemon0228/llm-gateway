@@ -3,6 +3,7 @@ package dev.daemon.gateway.relay;
 import dev.daemon.gateway.mapper.ChannelMapper;
 import dev.daemon.gateway.metrics.GatewayMetrics;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -13,7 +14,6 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
-import org.springframework.beans.factory.annotation.Value;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
@@ -43,10 +43,20 @@ public final class ChannelSelector {
     }
 
     record Selection(Channel channel, CircuitBreaker breaker, CircuitBreaker.Permit permit,
-                     Capacity capacity, boolean batch) {
+                     Capacity capacity, ChannelHealth health, boolean batch) {
         void complete(CircuitBreaker.Outcome outcome) {
-            try { breaker.complete(permit, outcome); }
-            finally { capacity.release(batch); }
+            complete(outcome, 0.0);
+        }
+
+        void complete(CircuitBreaker.Outcome outcome, double latencyMs) {
+            try {
+                breaker.complete(permit, outcome);
+                if (health != null && (latencyMs > 0.0 || outcome == CircuitBreaker.Outcome.FAILURE)) {
+                    health.record(outcome, latencyMs);
+                }
+            } finally {
+                capacity.release(batch);
+            }
         }
     }
 
@@ -62,6 +72,7 @@ public final class ChannelSelector {
     private final LongSupplier time;
     private final ConcurrentHashMap<Route, Candidates> routes = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, CircuitBreaker> breakers = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Long, ChannelHealth> healthTrackers = new ConcurrentHashMap<>();
     private final AtomicLong revision = new AtomicLong();
 
     @Autowired
@@ -99,13 +110,14 @@ public final class ChannelSelector {
             if (eligible.isEmpty()) { return null; }
             int priority = eligible.getFirst().priority();
             var tier = eligible.stream().takeWhile(channel -> channel.priority() == priority).toList();
-            Channel selected = weighted(tier, random);
+            Channel selected = settings.adaptive() ? adaptiveWeighted(tier, random) : staticWeighted(tier, random);
             var breaker = breaker(selected.id());
+            var health = healthTracker(selected.id());
             // 饱和只跳过该渠道，不能占用半开探测名额或记为上游失败。
             var capacity = capacities.computeIfAbsent(selected.id(), id -> new Capacity(maxInFlight));
             if (capacity.acquire(batch)) {
                 var permit = breaker.tryAcquire();
-                if (permit != null) { return new Selection(selected, breaker, permit, capacity, batch); }
+                if (permit != null) { return new Selection(selected, breaker, permit, capacity, health, batch); }
                 capacity.release(batch);
             }
             remaining.remove(selected);
@@ -113,7 +125,48 @@ public final class ChannelSelector {
         return null;
     }
 
-    private static Channel weighted(List<Channel> tier, RandomGenerator random) {
+    private Channel adaptiveWeighted(List<Channel> tier, RandomGenerator random) {
+        if (tier.size() == 1) { return tier.getFirst(); }
+        long now = time.getAsLong();
+        double minLatency = Double.POSITIVE_INFINITY;
+        for (var ch : tier) {
+            var h = healthTrackers.get(ch.id());
+            if (h != null && h.hasSamples()) {
+                minLatency = Math.min(minLatency, h.rawLatencyOrBaseline(Double.POSITIVE_INFINITY));
+            }
+        }
+        if (!Double.isFinite(minLatency) || minLatency <= 0.0) {
+            return staticWeighted(tier, random);
+        }
+        double baseline = Math.max(1.0, minLatency);
+        double[] weights = new double[tier.size()];
+        double total = 0.0;
+        for (int i = 0; i < tier.size(); i++) {
+            var ch = tier.get(i);
+            double baseWeight = Math.max(1.0, ch.weight());
+            var h = healthTrackers.get(ch.id());
+            double effective;
+            if (h == null || !h.hasSamples()) {
+                effective = baseWeight;
+            } else {
+                double lat = Math.max(1.0, h.decayedLatency(baseline, now));
+                double err = Math.max(0.0, h.decayedErrorRate(now));
+                double score = lat * (1.0 + 4.0 * err);
+                double raw = baseWeight * (baseline / score);
+                effective = Math.max(baseWeight * settings.ewmaMinWeightRatio(), raw);
+            }
+            weights[i] = effective;
+            total += effective;
+        }
+        double draw = random.nextDouble() * total;
+        for (int i = 0; i < tier.size(); i++) {
+            draw -= weights[i];
+            if (draw < 0.0) { return tier.get(i); }
+        }
+        return tier.getLast();
+    }
+
+    private static Channel staticWeighted(List<Channel> tier, RandomGenerator random) {
         long total = tier.stream().mapToLong(Channel::weight).sum();
         long draw = random.nextLong(total);
         for (var channel : tier) {
@@ -126,6 +179,10 @@ public final class ChannelSelector {
     private CircuitBreaker breaker(long channelId) {
         metrics.registerBreakerGauge(channelId, () -> circuitStateCode(channelId));
         return breakers.computeIfAbsent(channelId, id -> new CircuitBreaker(settings, time));
+    }
+
+    private ChannelHealth healthTracker(long channelId) {
+        return healthTrackers.computeIfAbsent(channelId, id -> new ChannelHealth(settings, time));
     }
 
     private List<Channel> candidates(Route route) {
@@ -159,11 +216,17 @@ public final class ChannelSelector {
         };
     }
 
+    public ChannelHealth.Snapshot health(long channelId) {
+        var tracker = healthTrackers.get(channelId);
+        return tracker == null ? new ChannelHealth.Snapshot(null, null, 0L) : tracker.snapshot();
+    }
+
     public void configurationChanged(long channelId) {
         // 带修订号的快照也能挡住修改提交前已发出、提交后才返回的旧查询。
         revision.incrementAndGet();
         routes.clear();
         breakers.remove(channelId);
+        healthTrackers.remove(channelId);
         metrics.registerBreakerGauge(channelId, () -> circuitStateCode(channelId));
     }
 

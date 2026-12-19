@@ -122,9 +122,10 @@ class HotDepartmentQuotaIT extends DatabaseIntegrationSupport {
 
         long slowAttemptsDelta = charges.slowPathAttempts() - slowAttemptsBefore;
         long slowRebalancesDelta = charges.slowPathRebalances() - slowRebalancesBefore;
-        // 每个分片初始仅 462~463 微元（快路径最多承接 4 笔 = 32 笔），其余成功预扣与全部 63 笔拒绝必然大量触发慢路径。
-        assertTrue(slowRebalancesDelta >= 5, "Expected at least 5 slow-path rebalances, got " + slowRebalancesDelta);
-        assertTrue(slowAttemptsDelta >= 68, "Expected heavy slow-path attempts, got " + slowAttemptsDelta);
+        // 总额 3,700 不是 800 的整数倍，且 63 笔 402 拒绝必然走慢路径，因此必然至少有 1 次慢路径再平衡和 64 次慢路径锁全片；
+        // 首次早发再平衡会把各分片零头归并均分，后续快路径可继续承接多笔请求，故不把再平衡次数硬编码为 5。
+        assertTrue(slowRebalancesDelta >= 1, "Expected at least 1 slow-path rebalance, got " + slowRebalancesDelta);
+        assertTrue(slowAttemptsDelta >= 64, "Expected heavy slow-path attempts (>= 63 rejections + rebalance), got " + slowAttemptsDelta);
 
         var afterReserve = departmentMapper.findById(dept.id());
         assertEquals(0L, afterReserve.quota());

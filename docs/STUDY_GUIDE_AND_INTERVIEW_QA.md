@@ -84,6 +84,14 @@
 61. 如何区分未记账、已退款与零元结算？金额在 Java 和浏览器之间传递时可能在哪里丢失精度？
 62. 什么情况下可以把失败项填入新草稿？如果上游已经成功但响应丢失，重试有哪些风险？
 
+**全链路追踪、异构协议、自适应路由与供应商对账**
+63. 为什么 `upstream_attempts` 不能复用 `RequestLogWriter` 异步队列，而且要在发起上游 HTTP 之前先同步 `INSERT DISPATCHING`？
+64. 为什么共享 Redis 下的 Key 禁用仍然存在跨实例旧读回写竞态？单调 `auth_version` + Redis Lua 围栏如何同时解决禁用、重启用和乱序淘汰？
+65. 正常滚动停机（Graceful Shutdown）、进程强杀（`kill -9`）与 SSE 中途断流三者在“不丢单/不重试/账务恢复”上的边界分别是什么？
+66. 入站 Anthropic `/v1/messages` 转 OpenAI 兼容上游时，`user` 消息里的 `tool_result` 块与流式多工具调用 SSE 状态机有哪些结构差异？Prompt Cache token 在两种协议下如何换算而不影响网关计费？
+67. EWMA 自适应路由如果不做空闲时间衰减或最小保底探针，慢渠道恢复后会发生什么？保留保底探针为什么会让平均延迟大降但 P99 仍可能采到慢节点？
+68. 同一笔用户请求 `R001` 经渠道 A 超时重试渠道 B 成功后，为什么用户账单（`billing_records`）和上游调用记录（`upstream_attempts`）必须解耦？供应商账单导入后如何量化平台净毛利损失？
+
 ## 自测后定位源码
 
 | 题号 | 代码入口与实验 |
@@ -97,3 +105,6 @@
 | 50–52 | [BatchQueues.topology / receive](../gateway/src/main/java/dev/daemon/gateway/batch/BatchQueues.java) · [BatchAndFaultIT](../gateway/src/test/java/dev/daemon/gateway/batch/BatchAndFaultIT.java) |
 | 54–56 | [GatewayMetrics.recordRequest](../gateway/src/main/java/dev/daemon/gateway/metrics/GatewayMetrics.java) · [故障注入](fault-injection.md) |
 | 60–62 | [BatchController.progress](../gateway/src/main/java/dev/daemon/gateway/batch/BatchController.java) · [批次查询](../gateway/src/main/java/dev/daemon/gateway/batch/BatchMapper.java) · [结果与草稿](../web/src/batchResults.ts) |
+| 63–65 | [UpstreamAttemptService](../gateway/src/main/java/dev/daemon/gateway/log/UpstreamAttemptService.java) · [TokenCache](../gateway/src/main/java/dev/daemon/gateway/auth/TokenCache.java) · [GatewayTracing](../gateway/src/main/java/dev/daemon/gateway/metrics/GatewayTracing.java) · [TracingAndAttemptsIT](../gateway/src/test/java/dev/daemon/gateway/TracingAndAttemptsIT.java) · [TokenCacheRaceIT](../gateway/src/test/java/dev/daemon/gateway/TokenCacheRaceIT.java) · [GracefulShutdownIT](../gateway/src/test/java/dev/daemon/gateway/GracefulShutdownIT.java) |
+| 66 | [AnthropicProtocolAdapter](../gateway/src/main/java/dev/daemon/gateway/relay/AnthropicProtocolAdapter.java) · [AnthropicMessagesIT](../gateway/src/test/java/dev/daemon/gateway/AnthropicMessagesIT.java) |
+| 67–68 | [ChannelHealth](../gateway/src/main/java/dev/daemon/gateway/relay/ChannelHealth.java) · [ChannelSelector](../gateway/src/main/java/dev/daemon/gateway/relay/ChannelSelector.java) · [EwmaRoutingTest](../gateway/src/test/java/dev/daemon/gateway/relay/EwmaRoutingTest.java) · [SupplierReconcileService](../gateway/src/main/java/dev/daemon/gateway/billing/SupplierReconcileService.java) · [SupplierReconcileIT](../gateway/src/test/java/dev/daemon/gateway/SupplierReconcileIT.java) |

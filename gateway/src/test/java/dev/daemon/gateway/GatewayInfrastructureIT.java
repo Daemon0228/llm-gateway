@@ -95,7 +95,7 @@ class GatewayInfrastructureIT {
 
     @Test
     void migratesExactlyTheGatewayDesignTablesOnMySql8() throws Exception {
-        assertEquals("4", flyway.info().current().getVersion().getVersion());
+        assertEquals("6", flyway.info().current().getVersion().getVersion());
         Set<String> tables = new HashSet<>();
         try (var connection = dataSource.getConnection();
              var statement = connection.prepareStatement(
@@ -108,14 +108,15 @@ class GatewayInfrastructureIT {
         }
         assertEquals(Set.of("departments", "users", "quota_accounts", "tokens", "channels", "abilities",
                 "model_prices", "billing_records", "request_logs", "quota_ledger", "reconcile_diffs",
-                "batch_jobs", "batch_items", "outbox_events", "flyway_schema_history"), tables);
+                "batch_jobs", "batch_items", "outbox_events", "upstream_attempts",
+                "supplier_bill_imports", "supplier_reconcile_diffs", "flyway_schema_history"), tables);
         flyway.validate();
     }
 
     @Test
     void doesNotReapplyAnAppliedMigration() {
         assertEquals(0, flyway.migrate().migrationsExecuted);
-        assertEquals(4, flyway.info().applied().length);
+        assertEquals(6, flyway.info().applied().length);
     }
 
     @Test

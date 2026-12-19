@@ -148,8 +148,10 @@ public class ChannelAdminController {
     }
 
     private View view(ChannelAdminMapper.Row row, List<ChannelAdminMapper.Ability> bindings) {
+        var health = selector.health(row.id());
         return new View(row.id(), row.name(), row.type(), row.baseUrl(), row.priority(), row.weight(), row.status(),
-                selector.circuitState(row.id()), bindings.stream().map(this::ability).toList());
+                selector.circuitState(row.id()), health.ewmaLatencyMs(), health.ewmaErrorRate(), health.samples(),
+                bindings.stream().map(this::ability).toList());
     }
 
     public record Ability(String groupName, String model, Integer enabled) { }
@@ -157,6 +159,7 @@ public class ChannelAdminController {
                         @JsonProperty(access=JsonProperty.Access.WRITE_ONLY) String apiKey,
                         Integer priority, Integer weight, Integer status, List<Ability> abilities) { }
     public record View(long id, String name, String type, String baseUrl, int priority, int weight, int status,
-                       String circuitState, List<Ability> abilities) { }
+                       String circuitState, Double ewmaLatencyMs, Double ewmaErrorRate, long healthSamples,
+                       List<Ability> abilities) { }
     public record Probe(boolean reachable, Integer upstreamStatus, long latencyMs) { }
 }

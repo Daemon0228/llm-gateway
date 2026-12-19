@@ -360,7 +360,7 @@ public class RelayService {
         } finally {
             if (timeout != null) { timeout.cancel(false); }
             if (attempt != null) { cancellation.endAttempt(attempt); }
-            selection.complete(outcome);
+            selection.complete(outcome, capture.elapsedMs());
             if (capture.httpStatus() != null) {
                 attemptSpan.tag("http.status", String.valueOf(capture.httpStatus()));
             }
