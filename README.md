@@ -44,6 +44,10 @@ When 16 users in the same department sent concurrent requests, every reservation
 
 Keeping default durability intact and splitting the department account into **8 shards** produced the following same-scenario local k6 results (`--departments 1 --users-per-dept 16`, 200 ms mock upstream, 5-chunk SSE):
 
+<p align="center">
+  <img src="docs/milestones/assets/s3-throughput-lockwait-en.png" alt="Hot-department 8-shard arrival rate ladder (20 to 80 req/s) and InnoDB row-lock wait (-80.3%)" width="96%" />
+</p>
+
 | Metric (`1 dept · 16 users · flush=1`) | 1 Shard | 8 Shards | Change |
 | --- | ---: | ---: | ---: |
 | Highest passing target rate | 20 req/s | **80 req/s** (`rate-80` 1,601/1,601, 78.75 QPS) | **4.0×** |

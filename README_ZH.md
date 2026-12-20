@@ -44,6 +44,10 @@ flowchart LR
 
 在**不放宽 MySQL 持久化配置**的前提下，将部门账户拆分为 **8 个子账户**，同场景本地 k6 对比结果如下（`--departments 1 --users-per-dept 16`，200 ms 模拟上游，SSE 5 片）：
 
+<p align="center">
+  <img src="docs/milestones/assets/s3-throughput-lockwait-zh.png" alt="部门热点账户拆分 8 份到达率阶梯（20 升至 80 req/s）与 InnoDB 行锁等待对比（降 80.3%）" width="96%" />
+</p>
+
 | 指标（1 部门 · 16 员工 · `flush=1`） | 拆分前（1 分片） | 拆分后（8 分片） | 变化 |
 | --- | ---: | ---: | ---: |
 | 最高完整通过到达率档位 | 20 请求/秒 | **80 请求/秒**（`rate-80` 1,601/1,601，78.75 QPS） | **4.0×** |
