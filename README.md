@@ -46,8 +46,8 @@ Keeping default durability intact and splitting the department account into **8 
 
 | Metric (`1 dept · 16 users · flush=1`) | 1 Shard | 8 Shards | Change |
 | --- | ---: | ---: | ---: |
-| Highest passing target rate | 20 req/s | **80 req/s** | **4.0×** |
-| Max observed non-streaming throughput | 22.55 QPS (`rate-30` dropped 85) | **89.41 QPS** (`rate-80` 1,601/1,601) | **3.96×** |
+| Highest passing target rate | 20 req/s | **80 req/s** (`rate-80` 1,601/1,601, 78.75 QPS) | **4.0×** |
+| Max observed non-streaming throughput | 22.55 QPS (`rate-30` dropped 85) | **89.41 QPS** (`rate-120` dropped 440) | **3.96×** |
 | 20 req/s gateway-added latency (P50 / P99) | 61.6 / 237.6 ms | **46.1 / 134.8 ms** | P99 **−43.3%** |
 | 128-VU SSE streaming throughput | 24.84 QPS (P50 5,081 ms) | **86.33 QPS** (P50 1,457 ms) | **3.48×** |
 | 100-VU tight budget race (`250` micro-CNY) | 24.89 QPS | **42.74 QPS** | **+71.7%** |

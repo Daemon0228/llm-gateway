@@ -370,7 +370,7 @@ WHERE id=:id AND status='RUNNING' AND lease_owner=:me AND lease_until>=NOW(3);
 - **动态权重公式**：以同优先级健康候选中最低衰减延迟为基准 $L_{\text{base}}$，各渠道有效权重为：
   $$w_{\text{eff}} = \max\left(w_{\text{static}} \cdot r_{\min},\; w_{\text{static}} \cdot \frac{L_{\text{base}}}{\max(1, L_{\text{decay}}) \cdot (1 + 4 \cdot E_{\text{decay}})}\right)$$
 - **防“饿死不恢复”双保险**：
-  1. **空闲时间衰减**：若渠道空闲 $\Delta t$ 秒，历史高延迟与错误率按 $e^{-\Delta t / T_{1/2}}$（默认半衰期 $T_{1/2} = 15\text{ s}$）向档位基准 $L_{\text{base}}$ 衰减；
+  1. **空闲时间衰减**：若渠道空闲 $\Delta t$ 秒，历史高延迟与错误率按 $2^{-\Delta t / T_{1/2}} = e^{-\ln 2 \cdot \Delta t / T_{1/2}}$（默认半衰期 $T_{1/2} = 15\text{ s}$）向档位基准 $L_{\text{base}}$ 衰减；
   2. **最小保底探针流量**：未熔断渠道的动态权重不低于静态权重的 $r_{\min} = 5\%$，持续获得小比例探测请求；一旦慢渠道恢复正常延迟，EWMA 迅速回落并自动重新承接流量。
 - **可观测与可对比**：`/api/admin/channels` 与 Vue 渠道页展示各渠道实时 `ewmaLatencyMs`、`ewmaErrorRate` 与样本数；通过切换 `strategy=static` 与 `strategy=ewma` 可在受控实验中对比静态权重、静态+熔断与 EWMA+熔断的 P50/P99、流量分布与恢复时间。
 
